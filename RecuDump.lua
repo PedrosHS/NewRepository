@@ -1,6 +1,6 @@
 --[[
 	Dex++
-	Version 4.1 Custom - Recursive Dump
+	Version 4.2 Custom - Full Recursive Dump
 	
 	Developed by Chillz
 	
@@ -2257,8 +2257,8 @@ local function main()
 			end, "rbxmx", true)
 		end})
 
-		-- Exporta uma árvore inteira em uma única operação: hierarquia RBXMX + fontes Lua acessíveis.
-		context:Register("DUMP_TREE",{Name = "Dump Tree + All Scripts", IconMap = Explorer.MiscIcons, Icon = "Save", DisabledIcon = "Empty", OnClick = function()
+		-- Recursive export: preserve the selected Instance tree and attempt every Lua source container.
+		context:Register("DUMP_TREE",{Name = "Dump Tree + All Scripts/Bytecode", IconMap = Explorer.MiscIcons, Icon = "Save", DisabledIcon = "Empty", OnClick = function()
 			local sList = selection.List
 			if #sList == 0 then return end
 			if not env.writefile or not env.makefolder or not env.ensurefolder then
@@ -2266,7 +2266,7 @@ local function main()
 				return
 			end
 
-			-- Remove roots already covered by another selected ancestor.
+			-- Remove selected roots already covered by another selected ancestor.
 			local targets = {}
 			for _, node in ipairs(sList) do
 				local obj = node.Obj
@@ -2283,7 +2283,7 @@ local function main()
 			end
 			if #targets == 0 then return end
 
-			local timestamp = os.date("%Y%m%d_%H%M%S")
+			local timestamp = os.date("%Y%m%d_%H%M%S") .. "_" .. tostring(math.random(100000, 999999))
 			local saveRoot = Settings.Save.Folder or "DexPlusPlus/saves"
 			local baseFolder = env.normalizepath(saveRoot .. "/TreeDump_" .. tostring(game.PlaceId) .. "_" .. timestamp)
 			local folderOk, folderError = env.ensurefolder(baseFolder)
@@ -2297,6 +2297,7 @@ local function main()
 				local checkOk, available = pcall(env.isdecompile)
 				decompilerReady = checkOk and available == true
 			end
+			local bytecodeReady = type(env.getscriptbytecode) == "function"
 
 			env.notify("Dex++ Recursive Dump", "Started exporting " .. tostring(#targets) .. " selected tree(s)...", 6)
 			task.spawn(function()
@@ -2304,7 +2305,11 @@ local function main()
 					Instances = 0,
 					Scripts = 0,
 					Exported = 0,
+					BytecodeExported = 0,
 					Skipped = 0,
+					DecompileFailed = 0,
+					BytecodeFailed = 0,
+					Unrecovered = 0,
 					Failed = 0,
 					InstanceFiles = 0,
 					InstanceFileFailures = 0
@@ -2315,6 +2320,8 @@ local function main()
 					"Timestamp: " .. timestamp,
 					"Output: " .. baseFolder,
 					"Native decompiler: " .. tostring(decompilerReady),
+					"Native bytecode reader: " .. tostring(bytecodeReady),
+					"Note: only content exposed to this client/executor can be exported.",
 					""
 				}
 
@@ -2333,7 +2340,7 @@ local function main()
 							local childrenOk, children = pcall(parent.GetChildren, parent)
 							if childrenOk then
 								for _, child in ipairs(children) do
-									local key = child.Name .. "\0" .. child.ClassName
+									local key = tostring(child.Name) .. "::" .. tostring(child.ClassName)
 									counts[key] = (counts[key] or 0) + 1
 									indexMap[child] = counts[key]
 								end
@@ -2368,19 +2375,22 @@ local function main()
 					return tostring(obj)
 				end
 
-				local function writeText(path, content)
+				local function writeFile(path, content)
 					local directory = path:match("^(.*)/[^/]+$")
 					if directory then
-						local made, makeError = env.ensurefolder(directory)
+						local madeOk, made, makeError = pcall(env.ensurefolder, directory)
+						if not madeOk then return false, made end
 						if not made then return false, makeError end
 					end
-					local written, writeError = pcall(env.writefile, path, content)
-					if not written then return false, writeError end
+					local written, result = pcall(env.writefile, path, content)
+					if not written then return false, result end
+					if result == false then return false, "writefile returned false" end
 					return true
 				end
 
 				for rootIndex, root in ipairs(targets) do
 					local rootName = safeSegment(root)
+					if #targets > 1 then rootName = rootName .. "_root" .. tostring(rootIndex) end
 					local rootFolder = baseFolder .. "/" .. rootName
 					local rootFolderOk, rootFolderError = env.ensurefolder(rootFolder)
 					if not rootFolderOk then
@@ -2416,44 +2426,69 @@ local function main()
 
 							if obj:IsA("LuaSourceContainer") then
 								stats.Scripts += 1
-								local viable = false
-								if decompilerReady and env.isViableDecompileScript then
-									local viableOk, canDecompile = pcall(env.isViableDecompileScript, obj)
-									viable = viableOk and canDecompile == true
+								local parentRelative = ""
+								if obj ~= root and obj.Parent then
+									parentRelative = relativePath(root, obj.Parent)
 								end
+								local outputDirectory = rootFolder
+								if parentRelative ~= "" then outputDirectory = outputDirectory .. "/" .. parentRelative end
+								local directoryOk, directoryError = env.ensurefolder(outputDirectory)
+								local scriptBase = safeSegment(obj)
+								local sourceSaved = false
+								local bytecodeSaved = false
 
-								if not decompilerReady then
-									stats.Skipped += 1
-									table.insert(report, "SCRIPT SKIPPED (native decompiler unavailable): " .. fullInstanceName(obj))
-								elseif not viable then
-									stats.Skipped += 1
-									table.insert(report, "SCRIPT SKIPPED (not client-decompilable/accessible): " .. fullInstanceName(obj))
+								if not directoryOk then
+									stats.Failed += 1
+									table.insert(report, "SCRIPT DIRECTORY FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(directoryError))
 								else
-									local decompileOk, source = pcall(env.decompile, obj)
-									if decompileOk and type(source) == "string" then
-										local parentRelative = obj == root and "" or relativePath(root, obj.Parent)
-										local outputDirectory = rootFolder
-										if parentRelative ~= "" then outputDirectory = outputDirectory .. "/" .. parentRelative end
-										local directoryOk, directoryError = env.ensurefolder(outputDirectory)
-										if directoryOk then
-											local outputPath = outputDirectory .. "/" .. safeSegment(obj) .. ".lua"
-											local writeOk, writeError = pcall(env.writefile, outputPath, source)
+									if decompilerReady then
+										-- Try every Script, LocalScript and ModuleScript; do not pre-filter by RunContext.
+										local decompileOk, source = pcall(env.decompile, obj)
+										if decompileOk and type(source) == "string" then
+											local outputPath = outputDirectory .. "/" .. scriptBase .. ".lua"
+											local writeOk, writeError = writeFile(outputPath, source)
 											if writeOk then
+												sourceSaved = true
 												stats.Exported += 1
 												table.insert(combinedSources, "\n\n-- ==================================================\n-- " .. fullInstanceName(obj) .. "\n-- " .. obj.ClassName .. "\n-- ==================================================\n\n")
 												table.insert(combinedSources, source)
-												table.insert(report, "SCRIPT OK: " .. outputPath)
+												table.insert(report, "SOURCE OK: " .. outputPath)
 											else
 												stats.Failed += 1
-												table.insert(report, "SCRIPT WRITE FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(writeError))
+												table.insert(report, "SOURCE WRITE FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(writeError))
 											end
 										else
+											stats.DecompileFailed += 1
 											stats.Failed += 1
-												table.insert(report, "SCRIPT DIRECTORY FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(directoryError))
+											table.insert(report, "DECOMPILE FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(source))
 										end
 									else
-										stats.Failed += 1
-										table.insert(report, "SCRIPT DECOMPILE FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(source))
+										stats.Skipped += 1
+										table.insert(report, "SOURCE SKIPPED (native decompiler unavailable): " .. fullInstanceName(obj))
+									end
+
+									if bytecodeReady then
+										local bytecodeOk, bytecode = pcall(env.getscriptbytecode, obj)
+										if bytecodeOk and type(bytecode) == "string" then
+											local bytecodePath = outputDirectory .. "/" .. scriptBase .. ".bytecode"
+											local writeOk, writeError = writeFile(bytecodePath, bytecode)
+											if writeOk then
+												bytecodeSaved = true
+												stats.BytecodeExported += 1
+												table.insert(report, "BYTECODE OK: " .. bytecodePath)
+											else
+												stats.Failed += 1
+												table.insert(report, "BYTECODE WRITE FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(writeError))
+											end
+										else
+											stats.BytecodeFailed += 1
+											stats.Failed += 1
+											table.insert(report, "BYTECODE FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(bytecode))
+										end
+									end
+
+									if not sourceSaved and not bytecodeSaved then
+										stats.Unrecovered += 1
 									end
 								end
 							end
@@ -2462,7 +2497,7 @@ local function main()
 						end
 
 						local combinedPath = rootFolder .. "/all_scripts_combined.txt"
-						local combinedOk, combinedError = writeText(combinedPath, table.concat(combinedSources, ""))
+						local combinedOk, combinedError = writeFile(combinedPath, table.concat(combinedSources, ""))
 						if not combinedOk then
 							stats.Failed += 1
 							table.insert(report, "COMBINED SOURCE FILE FAILED: " .. tostring(combinedError))
@@ -2471,18 +2506,22 @@ local function main()
 						end
 
 						local hierarchyPath = rootFolder .. "/hierarchy_manifest.txt"
-						local hierarchyOk, hierarchyError = writeText(hierarchyPath, table.concat(hierarchy, "\n"))
+						local hierarchyOk, hierarchyError = writeFile(hierarchyPath, table.concat(hierarchy, "\n"))
 						if not hierarchyOk then
 							stats.Failed += 1
 							table.insert(report, "HIERARCHY MANIFEST FAILED: " .. tostring(hierarchyError))
 						end
 
-						-- RBXMX keeps non-script Instances, properties and the complete hierarchy.
+						-- RBXMX preserves the complete Instance hierarchy and includes code/bytecode when supported.
 						if env.saveinstance then
 							local saveOk, saveResult, savedPath = pcall(env.saveinstance, root, rootFolder .. "/FullTree", {
-								Decompile = false,
-								SaveBytecode = false,
-								SavePlayerCharacters = false,
+								Decompile = decompilerReady,
+								DecompileTimeout = 30,
+								DecompileIgnore = {},
+								IgnoreList = {},
+								SaveBytecode = bytecodeReady,
+								BytecodeTimeout = 15,
+								SavePlayerCharacters = true,
 								ShowStatus = false
 							})
 							if saveOk and saveResult == true then
@@ -2506,14 +2545,18 @@ local function main()
 				table.insert(report, "Instances found: " .. tostring(stats.Instances))
 				table.insert(report, "Scripts found: " .. tostring(stats.Scripts))
 				table.insert(report, "Lua source files exported: " .. tostring(stats.Exported))
+				table.insert(report, "Bytecode files exported: " .. tostring(stats.BytecodeExported))
 				table.insert(report, "Scripts skipped: " .. tostring(stats.Skipped))
-				table.insert(report, "Failures: " .. tostring(stats.Failed))
+				table.insert(report, "Decompile failures: " .. tostring(stats.DecompileFailed))
+				table.insert(report, "Bytecode failures: " .. tostring(stats.BytecodeFailed))
+				table.insert(report, "Scripts with no recovered source or bytecode: " .. tostring(stats.Unrecovered))
+				table.insert(report, "Total script/file failures: " .. tostring(stats.Failed))
 				table.insert(report, "Full hierarchy files saved: " .. tostring(stats.InstanceFiles))
 				table.insert(report, "Full hierarchy file failures: " .. tostring(stats.InstanceFileFailures))
 				table.insert(report, "Output folder: " .. baseFolder)
 
-				local reportOk, reportError = writeText(baseFolder .. "/dump_report.txt", table.concat(report, "\n"))
-				local summary = string.format("Done. %d instances, %d scripts, %d Lua files, %d skipped, %d failures.", stats.Instances, stats.Scripts, stats.Exported, stats.Skipped, stats.Failed + stats.InstanceFileFailures)
+				local reportOk, reportError = writeFile(baseFolder .. "/dump_report.txt", table.concat(report, "\n"))
+				local summary = string.format("Done. %d instances, %d scripts, %d Lua files, %d bytecode files, %d unrecovered, %d failures.", stats.Instances, stats.Scripts, stats.Exported, stats.BytecodeExported, stats.Unrecovered, stats.Failed + stats.InstanceFileFailures)
 				if not reportOk then summary = summary .. " Report write failed: " .. tostring(reportError) end
 				env.notify("Dex++ Recursive Dump", summary .. " Folder: " .. baseFolder, 12)
 			end)

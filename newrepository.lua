@@ -2253,7 +2253,7 @@ local function main()
 					ShowStatus = true
 				})
 				return true, savedPath
-			end, "rbxmx")
+			end, "rbxmx", true)
 		end})
 
         --[[context:Register("VIEW_CONNECTIONS",{Name = "View Connections", OnClick = function()
@@ -3960,13 +3960,19 @@ local function main()
 	
 	local currentfilename, currentextension, currentclickhandler, savePromptBusy
 	currentclickhandler = function() end
-	Lib.SaveAsPrompt = function(filename, codeToSave, ext)
+	Lib.SaveAsPrompt = function(filename, codeToSave, ext, confirmModel)
 		if savePromptBusy then
 			env.notify("Dex++ Save As", "Another save is already in progress", 6)
 			return false
 		end
 
 		local win = ScriptViewer.SaveAsWindow
+		local function updateSaveButton()
+			local elements = win.Elements
+			local box = elements.ModelConfirm
+			elements.SaveButton:SetDisabled(savePromptBusy == true or elements.NameBox:GetText():match("^%s*$") ~= nil
+				or (box.Gui.Visible and not box.Toggled))
+		end
 		if not win then
 			win = Lib.Window.new()
 			win.Alignable = false
@@ -3989,7 +3995,7 @@ local function main()
 			--nameBox.TextBox.Text = filename or ""
 
 			nameBox.TextBox:GetPropertyChangedSignal("Text"):Connect(function()
-				saveButton:SetDisabled(#nameBox:GetText() == 0)
+				if win.Elements.SaveButton then updateSaveButton() end
 			end)
 
 			local folderLabel = Lib.Label.new()
@@ -4002,6 +4008,16 @@ local function main()
 			folderBox.Position = UDim2.new(0,65,0,38)
 			folderBox.Size = UDim2.new(1,-75,0,20)
 			win:Add(folderBox,"FolderBox")
+
+			local modelConfirm = Lib.Checkbox.new()
+			modelConfirm.Gui.Position = UDim2.fromOffset(10, 70)
+			win:Add(modelConfirm, "ModelConfirm")
+			modelConfirm.OnInput:Connect(updateSaveButton)
+			local caption = Lib.Label.new()
+			caption.Position = UDim2.fromOffset(34, 66)
+			caption.Size = UDim2.new(1, -44, 0, 24)
+			caption.Text = "Confirmo salvar a seleção e os descendentes disponíveis."
+			win:Add(caption, "ModelCaption")
 
 			local errorLabel = Lib.Label.new()
 			errorLabel.Text = ""
@@ -4038,7 +4054,8 @@ local function main()
 		end
 
 		currentclickhandler = function()
-			if savePromptBusy then return end
+			if savePromptBusy or win.Elements.NameBox:GetText():match("^%s*$") then return end
+			if confirmModel and not win.Elements.ModelConfirm.Toggled then return end
 
 			filename = (win.Elements.NameBox.TextBox.Text ~= "" and win.Elements.NameBox.TextBox.Text) or filename
 			currentextension = tostring(ext or filename:match("%.([^%.]+)$") or "txt"):gsub("^%.", "")
@@ -4069,7 +4086,7 @@ local function main()
 				savePromptBusy = false
 				pcall(function()
 					win.Elements.SaveButton.Text = "Save"
-					win.Elements.SaveButton:SetDisabled(win.Elements.NameBox:GetText() == 0)
+					updateSaveButton()
 					if success then
 						win:Close()
 					else
@@ -4123,13 +4140,19 @@ local function main()
 		end
 
 		win:SetTitle("Save As")
-		win.Elements.Error.Text = ""
+		local showConfirm = confirmModel == true
+		win:SetSize(560, showConfirm and 213 or 185)
+		win.Elements.ModelConfirm.Gui.Visible = showConfirm
+		win.Elements.ModelCaption.Gui.Visible = showConfirm
+		win.Elements.ModelConfirm:SetState(false)
+		win.Elements.Error.Gui.Position = UDim2.fromOffset(10, showConfirm and 94 or 66)
+		win.Elements.Error.Text = showConfirm and "Pastas fechadas também são percorridas. O modelo pode omitir conteúdo indisponível." or ""
 		local normalized = env.normalizepath(filename or "")
 		local suppliedFolder, suppliedName = normalized:match("^(.*)/([^/]+)$")
 		win.Elements.NameBox:SetText(suppliedName or normalized)
 		win.Elements.FolderBox:SetText(suppliedFolder or Settings.Save.Folder or "")
 		
-		win.Elements.SaveButton:SetDisabled(win.Elements.NameBox:GetText() == 0)
+		updateSaveButton()
 		
 		win:Show()
 		return true

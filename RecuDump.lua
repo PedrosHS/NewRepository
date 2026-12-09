@@ -1,6 +1,6 @@
 --[[
 	Dex++
-	Version 4.3 Custom - Recursive Dump UI
+	Version 4.4 Custom - Full GUI Recursive Dump
 	
 	Developed by Chillz
 	
@@ -13284,7 +13284,12 @@ local function main()
 		HierarchyManifest = true,
 		DetailedReport = true,
 		AvoidOverwrite = true,
-		ContinueOnError = true
+		ContinueOnError = true,
+		IncludeGuiCounterparts = true,
+		SaveGuiManifest = true,
+		IncludeNonArchivable = true,
+		SaveNotCreatable = true,
+		SaveAllProperties = true
 	}
 	
 	local SaveInstanceArgs = {
@@ -13660,6 +13665,13 @@ local function main()
 		addDumpCheckbox("Create hierarchy manifest", "HierarchyManifest")
 		addDumpCheckbox("Create detailed dump report", "DetailedReport")
 
+		addDumpHeader("GUI and visual interface capture")
+		addDumpCheckbox("Include PlayerGui / StarterGui counterpart", "IncludeGuiCounterparts")
+		addDumpCheckbox("Create GUI hierarchy and property manifest", "SaveGuiManifest")
+		addDumpCheckbox("Include non-Archivable instances", "IncludeNonArchivable")
+		addDumpCheckbox("Preserve non-creatable instances as folders", "SaveNotCreatable")
+		addDumpCheckbox("Save all properties, including defaults", "SaveAllProperties")
+
 		addDumpHeader("File handling")
 		addDumpCheckbox("Avoid overwriting existing files", "AvoidOverwrite")
 		addDumpCheckbox("Continue after individual export errors", "ContinueOnError")
@@ -13737,18 +13749,42 @@ local function main()
 		local function collectSelectedRoots()
 			local targets = {}
 			local selected = selection and selection.List or {}
-			for _, node in ipairs(selected) do
-				local obj = node and node.Obj
-				if typeof(obj) == "Instance" then
-					local covered = false
-					for _, existing in ipairs(targets) do
-						if obj == existing or obj:IsDescendantOf(existing) then
-							covered = true
-							break
-						end
-					end
-					if not covered then table.insert(targets,obj) end
+			local function isWithin(instance, ancestor)
+				if not instance or not ancestor then return false end
+				if instance == ancestor then return true end
+				local ok, result = pcall(instance.IsDescendantOf, instance, ancestor)
+				return ok and result == true
+			end
+			local function addRoot(obj)
+				if typeof(obj) ~= "Instance" then return end
+				for _, existing in ipairs(targets) do
+					if obj == existing or isWithin(obj, existing) then return end
 				end
+				for index = #targets, 1, -1 do
+					if isWithin(targets[index], obj) then table.remove(targets, index) end
+				end
+				table.insert(targets, obj)
+			end
+
+			for _, node in ipairs(selected) do
+				addRoot(node and node.Obj)
+			end
+
+			-- PlayerGui and StarterGui are separate branches. Include the other
+			-- branch automatically so runtime UI and starter templates are saved.
+			if DumpOptions.IncludeGuiCounterparts then
+				local localPlayer = service.Players.LocalPlayer
+				local playerGui = localPlayer and localPlayer:FindFirstChildOfClass("PlayerGui")
+				local starterGui = service.StarterGui
+				local includeStarterGui = false
+				local includePlayerGui = false
+				for _, root in ipairs(targets) do
+					if playerGui and isWithin(root, playerGui) then includeStarterGui = true end
+					if starterGui and isWithin(root, starterGui) then includePlayerGui = true end
+					if localPlayer and root == localPlayer then includeStarterGui = true end
+				end
+				if includeStarterGui and starterGui then addRoot(starterGui) end
+				if includePlayerGui and playerGui then addRoot(playerGui) end
 			end
 			return targets
 		end
@@ -13853,6 +13889,9 @@ local function main()
 					DecompileFailed = 0,
 					BytecodeFailed = 0,
 					Unrecovered = 0,
+					GuiInstances = 0,
+					GuiManifestFiles = 0,
+					GuiClasses = {},
 					Failed = 0,
 					InstanceFiles = 0,
 					InstanceFileFailures = 0
@@ -13915,6 +13954,58 @@ local function main()
 					local ok, fullName = pcall(obj.GetFullName,obj)
 					if ok and type(fullName) == "string" then return fullName end
 					return tostring(obj)
+				end
+
+				local guiPropertyNames = {
+					"Enabled", "DisplayOrder", "IgnoreGuiInset", "ResetOnSpawn", "ZIndexBehavior",
+					"Visible", "Active", "Selectable", "Interactable", "Position", "Size", "AnchorPoint",
+					"AutomaticSize", "LayoutOrder", "ZIndex", "Rotation", "ClipsDescendants",
+					"BackgroundColor3", "BackgroundTransparency", "BorderColor3", "BorderMode", "BorderSizePixel",
+					"Text", "TextColor3", "TextTransparency", "TextSize", "TextScaled", "TextWrapped", "RichText",
+					"Font", "FontFace", "TextXAlignment", "TextYAlignment", "PlaceholderText", "ClearTextOnFocus", "TextEditable",
+					"Image", "ImageColor3", "ImageTransparency", "ImageRectOffset", "ImageRectSize", "ScaleType", "SliceCenter", "SliceScale", "TileSize",
+					"CanvasSize", "CanvasPosition", "ScrollingDirection", "ScrollBarThickness", "ScrollBarImageColor3", "ScrollBarImageTransparency",
+					"AutomaticCanvasSize", "ElasticBehavior", "VerticalScrollBarInset", "HorizontalScrollBarInset",
+					"FillDirection", "HorizontalAlignment", "VerticalAlignment", "SortOrder", "Padding",
+					"PaddingLeft", "PaddingRight", "PaddingTop", "PaddingBottom", "CornerRadius", "Thickness",
+					"Color", "Transparency", "Offset", "AspectRatio", "DominantAxis", "CellSize", "CellPadding",
+					"GroupTransparency", "Brightness", "Contrast", "Saturation", "TintColor"
+				}
+
+				local guiComponentClasses = {
+					UICorner = true, UIStroke = true, UIGradient = true, UIPadding = true,
+					UIListLayout = true, UIGridLayout = true, UIPageLayout = true, UITableLayout = true,
+					UIAspectRatioConstraint = true, UISizeConstraint = true, UITextSizeConstraint = true,
+					UIScale = true, UIFlexItem = true
+				}
+
+				local function isGuiRelated(obj)
+					local baseOk, isBase = pcall(function()
+						return obj:IsA("GuiObject") or obj:IsA("LayerCollector")
+					end)
+					if baseOk and isBase then return true end
+					local componentOk, isComponent = pcall(function() return obj:IsA("UIComponent") end)
+					return (componentOk and isComponent == true) or guiComponentClasses[obj.ClassName] == true
+				end
+
+				local function guiPropertySummary(obj)
+					local values = {}
+					for _, propertyName in ipairs(guiPropertyNames) do
+						local ok, value = pcall(function() return obj[propertyName] end)
+						if ok and value ~= nil then
+							local valueText
+							if typeof(value) == "Instance" then
+								local pathOk, valuePath = pcall(value.GetFullName, value)
+								valueText = pathOk and valuePath or tostring(value)
+							else
+								valueText = tostring(value)
+							end
+							valueText = valueText:gsub("\r", "\\r"):gsub("\n", "\\n")
+							if #valueText > 180 then valueText = valueText:sub(1,177) .. "..." end
+							table.insert(values, propertyName .. "=" .. valueText)
+						end
+					end
+					return table.concat(values, " | ")
 				end
 
 				local function uniquePath(path)
@@ -13999,6 +14090,11 @@ local function main()
 						"-- Root: " .. fullInstanceName(root),
 						""
 					}
+					local guiHierarchy = {
+						"GUI hierarchy and visual properties",
+						"Root: " .. fullInstanceName(root),
+						"Relative path | ClassName | FullName | GUI properties"
+					}
 					stats.Instances += #objects
 
 					for objectIndex, obj in ipairs(objects) do
@@ -14006,6 +14102,13 @@ local function main()
 						processed += 1
 						local relative = obj == root and rootName or (rootName .. "/" .. relativePath(root,obj))
 						table.insert(hierarchy,relative .. " | " .. obj.ClassName .. " | " .. fullInstanceName(obj))
+
+						if isGuiRelated(obj) then
+							stats.GuiInstances += 1
+							stats.GuiClasses[obj.ClassName] = (stats.GuiClasses[obj.ClassName] or 0) + 1
+							local properties = guiPropertySummary(obj)
+							table.insert(guiHierarchy, relative .. " | " .. obj.ClassName .. " | " .. fullInstanceName(obj) .. " | " .. properties)
+						end
 
 						if obj:IsA("LuaSourceContainer") then
 							local isModule = obj:IsA("ModuleScript")
@@ -14117,16 +14220,45 @@ local function main()
 						end
 					end
 
+					if options.SaveGuiManifest then
+						local guiOk, guiPath = writeFile(rootFolder .. "/gui_hierarchy.txt",table.concat(guiHierarchy,"\n"))
+						if guiOk then
+							stats.GuiManifestFiles += 1
+							table.insert(report,"GUI MANIFEST OK: " .. guiPath)
+						else
+							stats.Failed += 1
+							table.insert(report,"GUI MANIFEST FAILED: " .. tostring(guiPath))
+						end
+					end
+
 					if options.SaveInstanceTree then
 						if env.saveinstance then
-							local saveOk, saveResult, savedPath = pcall(env.saveinstance,root,rootFolder .. "/FullTree",{
+							local saveTarget = root
+							-- PlayerGui and StarterGui are service/container roots. Save their
+							-- children as a model so the GUI contents remain insertable.
+							if root:IsA("PlayerGui") or root:IsA("StarterGui") then
+								local childrenOk, children = pcall(root.GetChildren, root)
+								if childrenOk and type(children) == "table" and #children > 0 then
+									saveTarget = children
+								else
+									table.insert(report,"GUI ROOT WARNING: no child instances were available under " .. fullInstanceName(root))
+								end
+							end
+							local saveOk, saveResult, savedPath = pcall(env.saveinstance,saveTarget,rootFolder .. "/FullTree",{
 								Decompile = options.Decompile and decompilerReady,
 								DecompileTimeout = 30,
 								DecompileIgnore = {},
 								IgnoreList = {},
+								IgnoreProperties = {},
+								IgnoreNotArchivable = options.IncludeNonArchivable,
+								SaveNotCreatable = options.SaveNotCreatable,
+								IgnoreDefaultProperties = not options.SaveAllProperties,
 								SaveBytecode = options.SaveBytecode and bytecodeReady,
 								BytecodeTimeout = 15,
-								SavePlayerCharacters = true,
+								SavePlayerCharacters = false,
+								IsolatePlayers = false,
+								IsolateLocalPlayer = false,
+								IsolateStarterPlayer = false,
 								ShowStatus = false
 							})
 							if saveOk and saveResult == true then
@@ -14159,6 +14291,11 @@ local function main()
 				table.insert(report,"Decompile failures: " .. tostring(stats.DecompileFailed))
 				table.insert(report,"Bytecode failures: " .. tostring(stats.BytecodeFailed))
 				table.insert(report,"Scripts with no recovered source or bytecode: " .. tostring(stats.Unrecovered))
+				table.insert(report,"GUI instances captured in manifest: " .. tostring(stats.GuiInstances))
+				table.insert(report,"GUI manifests written: " .. tostring(stats.GuiManifestFiles))
+				for className, count in pairs(stats.GuiClasses) do
+					table.insert(report,"GUI class count: " .. tostring(className) .. " = " .. tostring(count))
+				end
 				table.insert(report,"Other failures: " .. tostring(stats.Failed))
 				table.insert(report,"Full hierarchy files saved: " .. tostring(stats.InstanceFiles))
 				table.insert(report,"Full hierarchy file failures: " .. tostring(stats.InstanceFileFailures))
@@ -14169,7 +14306,7 @@ local function main()
 					reportWriteOk, reportWritePath = writeFile(baseFolder .. "/dump_report.txt",table.concat(report,"\n"))
 				end
 
-				local summary = string.format("%s %d instances, %d scripts, %d Lua files, %d bytecode files, %d unrecovered, %d failures.",cancelled and "Cancelled." or "Complete.",stats.Instances,stats.Scripts,stats.SourceFiles,stats.BytecodeFiles,stats.Unrecovered,stats.Failed + stats.InstanceFileFailures)
+				local summary = string.format("%s %d instances, %d GUI objects, %d scripts, %d Lua files, %d bytecode files, %d unrecovered, %d failures.",cancelled and "Cancelled." or "Complete.",stats.Instances,stats.GuiInstances,stats.Scripts,stats.SourceFiles,stats.BytecodeFiles,stats.Unrecovered,stats.Failed + stats.InstanceFileFailures)
 				if options.DetailedReport and not reportWriteOk then summary = summary .. " Report write failed: " .. tostring(reportWritePath) end
 				pcall(function()
 					progressFill.Size = UDim2.new(cancelled and (totalObjects > 0 and processed / totalObjects or 0) or 1,0,1,0)
@@ -20275,7 +20412,7 @@ Main = (function()
 	Main.Elevated = false
 	Main.AllowDraggableOnMobile = true
 	Main.MissingEnv = {}
-	Main.Version = "4.3 Custom"
+	Main.Version = "4.4 Custom - Full GUI Recursive Dump"
 	Main.Mouse = plr:GetMouse()
 	Main.AppControls = {}
 	Main.Apps = Apps

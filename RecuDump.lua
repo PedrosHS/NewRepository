@@ -1,6 +1,6 @@
 --[[
 	Dex++
-	Version 4.2 Custom - Full Recursive Dump
+	Version 4.3 Custom - Recursive Dump UI
 	
 	Developed by Chillz
 	
@@ -2257,309 +2257,14 @@ local function main()
 			end, "rbxmx", true)
 		end})
 
-		-- Recursive export: preserve the selected Instance tree and attempt every Lua source container.
-		context:Register("DUMP_TREE",{Name = "Dump Tree + All Scripts/Bytecode", IconMap = Explorer.MiscIcons, Icon = "Save", DisabledIcon = "Empty", OnClick = function()
-			local sList = selection.List
-			if #sList == 0 then return end
-			if not env.writefile or not env.makefolder or not env.ensurefolder then
-				env.notify("Dex++ Recursive Dump", "This executor does not provide the required filesystem functions", 8)
-				return
+		-- Open the dedicated recursive dump options window.
+		context:Register("DUMP_TREE",{Name = "Recursive Dump Options", IconMap = Explorer.MiscIcons, Icon = "Save", DisabledIcon = "Empty", OnClick = function()
+			local dumpApp = Apps and Apps.SaveInstance
+			if dumpApp and dumpApp.DumpWindow then
+				dumpApp.DumpWindow:Show()
+			else
+				env.notify("Dex++ Recursive Dump", "The dump options window is not ready", 8)
 			end
-
-			-- Remove selected roots already covered by another selected ancestor.
-			local targets = {}
-			for _, node in ipairs(sList) do
-				local obj = node.Obj
-				if typeof(obj) == "Instance" then
-					local covered = false
-					for _, existing in ipairs(targets) do
-						if obj == existing or obj:IsDescendantOf(existing) then
-							covered = true
-							break
-						end
-					end
-					if not covered then table.insert(targets, obj) end
-				end
-			end
-			if #targets == 0 then return end
-
-			local timestamp = os.date("%Y%m%d_%H%M%S") .. "_" .. tostring(math.random(100000, 999999))
-			local saveRoot = Settings.Save.Folder or "DexPlusPlus/saves"
-			local baseFolder = env.normalizepath(saveRoot .. "/TreeDump_" .. tostring(game.PlaceId) .. "_" .. timestamp)
-			local folderOk, folderError = env.ensurefolder(baseFolder)
-			if not folderOk then
-				env.notify("Dex++ Recursive Dump", tostring(folderError), 10)
-				return
-			end
-
-			local decompilerReady = false
-			if env.isdecompile then
-				local checkOk, available = pcall(env.isdecompile)
-				decompilerReady = checkOk and available == true
-			end
-			local bytecodeReady = type(env.getscriptbytecode) == "function"
-
-			env.notify("Dex++ Recursive Dump", "Started exporting " .. tostring(#targets) .. " selected tree(s)...", 6)
-			task.spawn(function()
-				local stats = {
-					Instances = 0,
-					Scripts = 0,
-					Exported = 0,
-					BytecodeExported = 0,
-					Skipped = 0,
-					DecompileFailed = 0,
-					BytecodeFailed = 0,
-					Unrecovered = 0,
-					Failed = 0,
-					InstanceFiles = 0,
-					InstanceFileFailures = 0
-				}
-				local report = {
-					"Dex++ Recursive Dump",
-					"PlaceId: " .. tostring(game.PlaceId),
-					"Timestamp: " .. timestamp,
-					"Output: " .. baseFolder,
-					"Native decompiler: " .. tostring(decompilerReady),
-					"Native bytecode reader: " .. tostring(bytecodeReady),
-					"Note: only content exposed to this client/executor can be exported.",
-					""
-				}
-
-				local siblingIndexCache = {}
-				local segmentCache = {}
-
-				local function safeSegment(obj)
-					if segmentCache[obj] then return segmentCache[obj] end
-					local siblingIndex = 1
-					local parent = obj.Parent
-					if parent then
-						local indexMap = siblingIndexCache[parent]
-						if not indexMap then
-							indexMap = {}
-							local counts = {}
-							local childrenOk, children = pcall(parent.GetChildren, parent)
-							if childrenOk then
-								for _, child in ipairs(children) do
-									local key = tostring(child.Name) .. "::" .. tostring(child.ClassName)
-									counts[key] = (counts[key] or 0) + 1
-									indexMap[child] = counts[key]
-								end
-							end
-							siblingIndexCache[parent] = indexMap
-						end
-						siblingIndex = indexMap[obj] or 1
-					end
-					local name = env.parsefile(obj.Name):sub(1, 90)
-					local className = env.parsefile(obj.ClassName):sub(1, 45)
-					local suffix = siblingIndex > 1 and ("_" .. tostring(siblingIndex)) or ""
-					local segment = name .. "__" .. className .. suffix
-					segmentCache[obj] = segment
-					return segment
-				end
-
-				local function relativePath(root, obj)
-					if not obj or obj == root then return "" end
-					local parts = {}
-					local current = obj
-					while current and current ~= root do
-						table.insert(parts, 1, safeSegment(current))
-						current = current.Parent
-					end
-					if current ~= root then return safeSegment(obj) end
-					return table.concat(parts, "/")
-				end
-
-				local function fullInstanceName(obj)
-					local ok, fullName = pcall(obj.GetFullName, obj)
-					if ok and type(fullName) == "string" then return fullName end
-					return tostring(obj)
-				end
-
-				local function writeFile(path, content)
-					local directory = path:match("^(.*)/[^/]+$")
-					if directory then
-						local madeOk, made, makeError = pcall(env.ensurefolder, directory)
-						if not madeOk then return false, made end
-						if not made then return false, makeError end
-					end
-					local written, result = pcall(env.writefile, path, content)
-					if not written then return false, result end
-					if result == false then return false, "writefile returned false" end
-					return true
-				end
-
-				for rootIndex, root in ipairs(targets) do
-					local rootName = safeSegment(root)
-					if #targets > 1 then rootName = rootName .. "_root" .. tostring(rootIndex) end
-					local rootFolder = baseFolder .. "/" .. rootName
-					local rootFolderOk, rootFolderError = env.ensurefolder(rootFolder)
-					if not rootFolderOk then
-						stats.Failed += 1
-						table.insert(report, "ROOT FAILED: " .. fullInstanceName(root) .. " | " .. tostring(rootFolderError))
-					else
-						local objects = {root}
-						local descendantsOk, descendants = pcall(root.GetDescendants, root)
-						if descendantsOk and type(descendants) == "table" then
-							for _, descendant in ipairs(descendants) do
-								table.insert(objects, descendant)
-							end
-						else
-							table.insert(report, "WARNING: Could not enumerate every descendant of " .. fullInstanceName(root))
-						end
-
-						local hierarchy = {
-							"Root: " .. fullInstanceName(root),
-							"Instance count: " .. tostring(#objects),
-							"",
-							"Relative path | ClassName | FullName"
-						}
-						local combinedSources = {
-							"-- Dex++ combined source dump",
-							"-- Root: " .. fullInstanceName(root),
-							""
-						}
-						stats.Instances += #objects
-
-						for objectIndex, obj in ipairs(objects) do
-							local relative = obj == root and rootName or (rootName .. "/" .. relativePath(root, obj))
-							table.insert(hierarchy, relative .. " | " .. obj.ClassName .. " | " .. fullInstanceName(obj))
-
-							if obj:IsA("LuaSourceContainer") then
-								stats.Scripts += 1
-								local parentRelative = ""
-								if obj ~= root and obj.Parent then
-									parentRelative = relativePath(root, obj.Parent)
-								end
-								local outputDirectory = rootFolder
-								if parentRelative ~= "" then outputDirectory = outputDirectory .. "/" .. parentRelative end
-								local directoryOk, directoryError = env.ensurefolder(outputDirectory)
-								local scriptBase = safeSegment(obj)
-								local sourceSaved = false
-								local bytecodeSaved = false
-
-								if not directoryOk then
-									stats.Failed += 1
-									table.insert(report, "SCRIPT DIRECTORY FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(directoryError))
-								else
-									if decompilerReady then
-										-- Try every Script, LocalScript and ModuleScript; do not pre-filter by RunContext.
-										local decompileOk, source = pcall(env.decompile, obj)
-										if decompileOk and type(source) == "string" then
-											local outputPath = outputDirectory .. "/" .. scriptBase .. ".lua"
-											local writeOk, writeError = writeFile(outputPath, source)
-											if writeOk then
-												sourceSaved = true
-												stats.Exported += 1
-												table.insert(combinedSources, "\n\n-- ==================================================\n-- " .. fullInstanceName(obj) .. "\n-- " .. obj.ClassName .. "\n-- ==================================================\n\n")
-												table.insert(combinedSources, source)
-												table.insert(report, "SOURCE OK: " .. outputPath)
-											else
-												stats.Failed += 1
-												table.insert(report, "SOURCE WRITE FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(writeError))
-											end
-										else
-											stats.DecompileFailed += 1
-											stats.Failed += 1
-											table.insert(report, "DECOMPILE FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(source))
-										end
-									else
-										stats.Skipped += 1
-										table.insert(report, "SOURCE SKIPPED (native decompiler unavailable): " .. fullInstanceName(obj))
-									end
-
-									if bytecodeReady then
-										local bytecodeOk, bytecode = pcall(env.getscriptbytecode, obj)
-										if bytecodeOk and type(bytecode) == "string" then
-											local bytecodePath = outputDirectory .. "/" .. scriptBase .. ".bytecode"
-											local writeOk, writeError = writeFile(bytecodePath, bytecode)
-											if writeOk then
-												bytecodeSaved = true
-												stats.BytecodeExported += 1
-												table.insert(report, "BYTECODE OK: " .. bytecodePath)
-											else
-												stats.Failed += 1
-												table.insert(report, "BYTECODE WRITE FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(writeError))
-											end
-										else
-											stats.BytecodeFailed += 1
-											stats.Failed += 1
-											table.insert(report, "BYTECODE FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(bytecode))
-										end
-									end
-
-									if not sourceSaved and not bytecodeSaved then
-										stats.Unrecovered += 1
-									end
-								end
-							end
-
-							if objectIndex % 10 == 0 then task.wait() end
-						end
-
-						local combinedPath = rootFolder .. "/all_scripts_combined.txt"
-						local combinedOk, combinedError = writeFile(combinedPath, table.concat(combinedSources, ""))
-						if not combinedOk then
-							stats.Failed += 1
-							table.insert(report, "COMBINED SOURCE FILE FAILED: " .. tostring(combinedError))
-						else
-							table.insert(report, "COMBINED SOURCE FILE OK: " .. combinedPath)
-						end
-
-						local hierarchyPath = rootFolder .. "/hierarchy_manifest.txt"
-						local hierarchyOk, hierarchyError = writeFile(hierarchyPath, table.concat(hierarchy, "\n"))
-						if not hierarchyOk then
-							stats.Failed += 1
-							table.insert(report, "HIERARCHY MANIFEST FAILED: " .. tostring(hierarchyError))
-						end
-
-						-- RBXMX preserves the complete Instance hierarchy and includes code/bytecode when supported.
-						if env.saveinstance then
-							local saveOk, saveResult, savedPath = pcall(env.saveinstance, root, rootFolder .. "/FullTree", {
-								Decompile = decompilerReady,
-								DecompileTimeout = 30,
-								DecompileIgnore = {},
-								IgnoreList = {},
-								SaveBytecode = bytecodeReady,
-								BytecodeTimeout = 15,
-								SavePlayerCharacters = true,
-								ShowStatus = false
-							})
-							if saveOk and saveResult == true then
-								stats.InstanceFiles += 1
-								table.insert(report, "INSTANCE TREE OK: " .. tostring(savedPath or (rootFolder .. "/FullTree.rbxmx")))
-							else
-								stats.InstanceFileFailures += 1
-								table.insert(report, "INSTANCE TREE FAILED: " .. fullInstanceName(root) .. " | " .. tostring(saveResult))
-							end
-						else
-							stats.InstanceFileFailures += 1
-							table.insert(report, "INSTANCE TREE FAILED: saveinstance is unavailable")
-						end
-						table.insert(report, "ROOT COMPLETE: " .. fullInstanceName(root))
-					end
-					task.wait()
-				end
-
-				table.insert(report, "")
-				table.insert(report, "SUMMARY")
-				table.insert(report, "Instances found: " .. tostring(stats.Instances))
-				table.insert(report, "Scripts found: " .. tostring(stats.Scripts))
-				table.insert(report, "Lua source files exported: " .. tostring(stats.Exported))
-				table.insert(report, "Bytecode files exported: " .. tostring(stats.BytecodeExported))
-				table.insert(report, "Scripts skipped: " .. tostring(stats.Skipped))
-				table.insert(report, "Decompile failures: " .. tostring(stats.DecompileFailed))
-				table.insert(report, "Bytecode failures: " .. tostring(stats.BytecodeFailed))
-				table.insert(report, "Scripts with no recovered source or bytecode: " .. tostring(stats.Unrecovered))
-				table.insert(report, "Total script/file failures: " .. tostring(stats.Failed))
-				table.insert(report, "Full hierarchy files saved: " .. tostring(stats.InstanceFiles))
-				table.insert(report, "Full hierarchy file failures: " .. tostring(stats.InstanceFileFailures))
-				table.insert(report, "Output folder: " .. baseFolder)
-
-				local reportOk, reportError = writeFile(baseFolder .. "/dump_report.txt", table.concat(report, "\n"))
-				local summary = string.format("Done. %d instances, %d scripts, %d Lua files, %d bytecode files, %d unrecovered, %d failures.", stats.Instances, stats.Scripts, stats.Exported, stats.BytecodeExported, stats.Unrecovered, stats.Failed + stats.InstanceFileFailures)
-				if not reportOk then summary = summary .. " Report write failed: " .. tostring(reportError) end
-				env.notify("Dex++ Recursive Dump", summary .. " Folder: " .. baseFolder, 12)
-			end)
 		end})
 
         --[[context:Register("VIEW_CONNECTIONS",{Name = "View Connections", OnClick = function()
@@ -13563,6 +13268,24 @@ local function main()
 	end)
 	local fileName = env.parsefile("Place_"..game.PlaceId.."_"..placeName.."_{TIMESTAMP}")
 	local Saving = false
+	local Dumping = false
+	local CancelDump = false
+	local DumpOptions = {
+		AllDescendants = true,
+		ModuleScripts = true,
+		LocalScripts = true,
+		Scripts = true,
+		Decompile = true,
+		SaveBytecode = true,
+		SeparateSources = true,
+		CombinedSources = true,
+		SaveInstanceTree = true,
+		PreserveHierarchy = true,
+		HierarchyManifest = true,
+		DetailedReport = true,
+		AvoidOverwrite = true,
+		ContinueOnError = true
+	}
 	
 	local SaveInstanceArgs = {
 		Decompile = Settings.Save.DecompileScripts,
@@ -13839,6 +13562,638 @@ local function main()
 				if not Saving then pcall(window.SetTitle, window, "Save Instance") end
 			end)
 		end)
+
+		-- Recursive Dump UI: configure a full tree export before starting it.
+		local dumpWindow = Lib.Window.new()
+		dumpWindow:SetTitle("Recursive Dump")
+		dumpWindow:Resize(430,500)
+		SaveInstance.DumpWindow = dumpWindow
+
+		local dumpContent = dumpWindow.GuiElems.Content
+		local selectionLabel = Instance.new("TextLabel")
+		selectionLabel.Parent = dumpContent
+		selectionLabel.BackgroundTransparency = 1
+		selectionLabel.Position = UDim2.new(0,8,0,1)
+		selectionLabel.Size = UDim2.new(1,-112,0,20)
+		selectionLabel.Font = Enum.Font.SourceSans
+		selectionLabel.TextSize = 14
+		selectionLabel.TextColor3 = Settings.Theme.Text
+		selectionLabel.TextXAlignment = Enum.TextXAlignment.Left
+		selectionLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		selectionLabel.Text = "Selection: refresh to inspect Explorer selection"
+
+		local refreshSelectionButton = Instance.new("TextButton")
+		refreshSelectionButton.Parent = dumpContent
+		refreshSelectionButton.Position = UDim2.new(1,-102,0,1)
+		refreshSelectionButton.Size = UDim2.new(0,94,0,20)
+		refreshSelectionButton.BackgroundColor3 = Settings.Theme.Button
+		refreshSelectionButton.BorderSizePixel = 0
+		refreshSelectionButton.Font = Enum.Font.SourceSans
+		refreshSelectionButton.TextSize = 13
+		refreshSelectionButton.TextColor3 = Settings.Theme.Text
+		refreshSelectionButton.Text = "Refresh"
+
+		local dumpScroll = Instance.new("ScrollingFrame")
+		dumpScroll.Parent = dumpContent
+		dumpScroll.Position = UDim2.new(0,0,0,24)
+		dumpScroll.Size = UDim2.new(1,0,1,-158)
+		dumpScroll.BackgroundTransparency = 1
+		dumpScroll.BorderSizePixel = 0
+		dumpScroll.CanvasSize = UDim2.new(0,0,0,0)
+		dumpScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		dumpScroll.ScrollBarThickness = 10
+		dumpScroll.ScrollBarImageColor3 = Color3.fromRGB(70,70,70)
+		dumpScroll.TopImage = ""
+		dumpScroll.BottomImage = ""
+		dumpScroll.ZIndex = 2
+
+		local dumpLayout = Instance.new("UIListLayout")
+		dumpLayout.Parent = dumpScroll
+		dumpLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		dumpLayout.Padding = UDim.new(0,4)
+
+		local dumpPadding = Instance.new("UIPadding")
+		dumpPadding.Parent = dumpScroll
+		dumpPadding.PaddingLeft = UDim.new(0,8)
+		dumpPadding.PaddingRight = UDim.new(0,8)
+		dumpPadding.PaddingTop = UDim.new(0,5)
+		dumpPadding.PaddingBottom = UDim.new(0,5)
+
+		local function addDumpHeader(title)
+			local header = Instance.new("TextLabel")
+			header.Parent = dumpScroll
+			header.BackgroundTransparency = 1
+			header.Size = UDim2.new(1,-4,0,20)
+			header.Font = Enum.Font.SourceSansBold
+			header.TextSize = 14
+			header.TextColor3 = Settings.Theme.Text
+			header.TextXAlignment = Enum.TextXAlignment.Left
+			header.Text = title
+			return header
+		end
+
+		local previousListFrame = ListFrame
+		ListFrame = dumpScroll
+		local function addDumpCheckbox(title, key)
+			local checkbox = AddCheckbox(title, DumpOptions[key])
+			checkbox.OnInput:Connect(function()
+				DumpOptions[key] = checkbox.Toggled
+			end)
+			return checkbox
+		end
+
+		addDumpHeader("Recursive scan")
+		addDumpCheckbox("Scan all descendants recursively", "AllDescendants")
+		addDumpCheckbox("Include ModuleScripts", "ModuleScripts")
+		addDumpCheckbox("Include LocalScripts", "LocalScripts")
+		addDumpCheckbox("Include Scripts (all RunContexts)", "Scripts")
+
+		addDumpHeader("Script extraction")
+		addDumpCheckbox("Decompile source when supported", "Decompile")
+		addDumpCheckbox("Save bytecode when supported", "SaveBytecode")
+		addDumpCheckbox("Save each source as a separate .lua file", "SeparateSources")
+		addDumpCheckbox("Create one combined source .txt", "CombinedSources")
+
+		addDumpHeader("Hierarchy and organization")
+		addDumpCheckbox("Save complete Instance tree (.rbxmx)", "SaveInstanceTree")
+		addDumpCheckbox("Preserve original hierarchy for script files", "PreserveHierarchy")
+		addDumpCheckbox("Create hierarchy manifest", "HierarchyManifest")
+		addDumpCheckbox("Create detailed dump report", "DetailedReport")
+
+		addDumpHeader("File handling")
+		addDumpCheckbox("Avoid overwriting existing files", "AvoidOverwrite")
+		addDumpCheckbox("Continue after individual export errors", "ContinueOnError")
+		ListFrame = previousListFrame
+
+		local dumpFolderBox = Lib.ViewportTextBox.new()
+		dumpFolderBox.Gui.Parent = dumpContent
+		dumpFolderBox.Size = UDim2.new(1,-10,0,20)
+		dumpFolderBox.Position = UDim2.new(0,5,1,-130)
+		dumpFolderBox.TextBox.PlaceholderText = "Output folder (relative to executor workspace)"
+		dumpFolderBox.TextBox.Text = Settings.Save.Folder or "DexPlusPlus/saves"
+
+		local dumpNameBox = Lib.ViewportTextBox.new()
+		dumpNameBox.Gui.Parent = dumpContent
+		dumpNameBox.Size = UDim2.new(1,-10,0,20)
+		dumpNameBox.Position = UDim2.new(0,5,1,-106)
+		dumpNameBox.TextBox.PlaceholderText = "Export folder name"
+		dumpNameBox.TextBox.Text = "TreeDump_" .. tostring(game.PlaceId) .. "_{TIMESTAMP}"
+
+		local dumpStatus = Instance.new("TextLabel")
+		dumpStatus.Parent = dumpContent
+		dumpStatus.BackgroundTransparency = 1
+		dumpStatus.Position = UDim2.new(0,8,1,-82)
+		dumpStatus.Size = UDim2.new(1,-16,0,18)
+		dumpStatus.Font = Enum.Font.SourceSans
+		dumpStatus.TextSize = 13
+		dumpStatus.TextColor3 = Settings.Theme.Text
+		dumpStatus.TextXAlignment = Enum.TextXAlignment.Left
+		dumpStatus.TextTruncate = Enum.TextTruncate.AtEnd
+		dumpStatus.Text = "Ready. Select an object in Explorer."
+
+		local progressBack = Instance.new("Frame")
+		progressBack.Parent = dumpContent
+		progressBack.Position = UDim2.new(0,8,1,-58)
+		progressBack.Size = UDim2.new(1,-16,0,8)
+		progressBack.BackgroundColor3 = Color3.fromRGB(55,55,55)
+		progressBack.BorderSizePixel = 0
+		progressBack.ClipsDescendants = true
+
+		local progressFill = Instance.new("Frame")
+		progressFill.Parent = progressBack
+		progressFill.Size = UDim2.new(0,0,1,0)
+		progressFill.BackgroundColor3 = Color3.fromRGB(35,130,210)
+		progressFill.BorderSizePixel = 0
+
+		local dumpButtons = Instance.new("Frame")
+		dumpButtons.Parent = dumpContent
+		dumpButtons.BackgroundTransparency = 1
+		dumpButtons.Position = UDim2.new(0,5,1,-28)
+		dumpButtons.Size = UDim2.new(1,-10,0,24)
+
+		local startDumpButton = Instance.new("TextButton")
+		startDumpButton.Parent = dumpButtons
+		startDumpButton.Position = UDim2.new(0,0,0,0)
+		startDumpButton.Size = UDim2.new(0.68,-3,1,0)
+		startDumpButton.BackgroundColor3 = Color3.fromRGB(35,105,170)
+		startDumpButton.BorderSizePixel = 0
+		startDumpButton.Font = Enum.Font.SourceSansBold
+		startDumpButton.TextSize = 14
+		startDumpButton.TextColor3 = Color3.new(1,1,1)
+		startDumpButton.Text = "Start Dump"
+
+		local cancelDumpButton = Instance.new("TextButton")
+		cancelDumpButton.Parent = dumpButtons
+		cancelDumpButton.Position = UDim2.new(0.68,3,0,0)
+		cancelDumpButton.Size = UDim2.new(0.32,-3,1,0)
+		cancelDumpButton.BackgroundColor3 = Color3.fromRGB(65,65,65)
+		cancelDumpButton.BorderSizePixel = 0
+		cancelDumpButton.Font = Enum.Font.SourceSans
+		cancelDumpButton.TextSize = 14
+		cancelDumpButton.TextColor3 = Color3.new(1,1,1)
+		cancelDumpButton.Text = "Cancel"
+		cancelDumpButton.Active = false
+
+		local function collectSelectedRoots()
+			local targets = {}
+			local selected = selection and selection.List or {}
+			for _, node in ipairs(selected) do
+				local obj = node and node.Obj
+				if typeof(obj) == "Instance" then
+					local covered = false
+					for _, existing in ipairs(targets) do
+						if obj == existing or obj:IsDescendantOf(existing) then
+							covered = true
+							break
+						end
+					end
+					if not covered then table.insert(targets,obj) end
+				end
+			end
+			return targets
+		end
+
+		local function refreshSelectionLabel()
+			local targets = collectSelectedRoots()
+			local names = {}
+			for index, obj in ipairs(targets) do
+				if index <= 3 then table.insert(names,tostring(obj.Name)) end
+			end
+			local suffix = #targets > 3 and (" +" .. tostring(#targets - 3) .. " more") or ""
+			selectionLabel.Text = "Selected: " .. tostring(#targets) .. " root(s)" .. (#names > 0 and " - " .. table.concat(names,", ") or "") .. suffix
+			return targets
+		end
+
+		refreshSelectionButton.MouseButton1Click:Connect(refreshSelectionLabel)
+		dumpWindow.OnActivate:Connect(refreshSelectionLabel)
+		cancelDumpButton.MouseButton1Click:Connect(function()
+			if Dumping then
+				CancelDump = true
+				dumpStatus.Text = "Cancellation requested..."
+			end
+		end)
+
+		local function startRecursiveDump()
+			if Dumping then return end
+			local targets = refreshSelectionLabel()
+			if #targets == 0 then
+				env.notify("Dex++ Recursive Dump", "Select one or more objects in Explorer first", 7)
+				return
+			end
+			if not env.writefile or not env.makefolder or not env.ensurefolder then
+				env.notify("Dex++ Recursive Dump", "This executor does not provide the required filesystem functions", 9)
+				return
+			end
+			if DumpOptions.Decompile and not DumpOptions.SeparateSources and not DumpOptions.CombinedSources then
+				env.notify("Dex++ Recursive Dump", "Enable separate .lua files or the combined source file", 8)
+				return
+			end
+
+			local outputFolder = env.normalizepath(dumpFolderBox.TextBox.Text)
+			local exportName = tostring(dumpNameBox.TextBox.Text or "")
+				:gsub("{TIMESTAMP}",os.date("%Y%m%d_%H%M%S"))
+			if exportName:match("^%s*$") then
+				env.notify("Dex++ Recursive Dump", "Enter an export folder name", 7)
+				return
+			end
+			local baseFolder = env.normalizepath(env.joinpath(outputFolder,exportName))
+			if baseFolder == "" then
+				env.notify("Dex++ Recursive Dump", "The output folder is invalid", 7)
+				return
+			end
+			Settings.Save.Folder = outputFolder
+			pcall(Main.SaveCurrentSettings)
+			if DumpOptions.AvoidOverwrite and env.isfolder then
+				local checkOk, alreadyExists = pcall(env.isfolder,baseFolder)
+				if checkOk and alreadyExists then
+					local suffix = 1
+					local candidate = baseFolder
+					repeat
+						candidate = baseFolder .. "_" .. tostring(suffix)
+						suffix += 1
+						local nextOk, nextExists = pcall(env.isfolder,candidate)
+						if not nextOk or not nextExists then break end
+					until suffix > 1000
+					baseFolder = candidate
+				end
+			end
+			local folderCallOk, folderMade, folderError = pcall(env.ensurefolder,baseFolder)
+			if not folderCallOk or not folderMade then
+				env.notify("Dex++ Recursive Dump", tostring(folderCallOk and folderError or folderMade), 10)
+				return
+			end
+
+			local options = {}
+			for key, value in pairs(DumpOptions) do options[key] = value end
+			local timestamp = os.date("%Y%m%d_%H%M%S")
+			local decompilerReady = false
+			if options.Decompile and env.isdecompile then
+				local checkOk, available = pcall(env.isdecompile)
+				decompilerReady = checkOk and available == true
+			end
+			local bytecodeReady = options.SaveBytecode and type(env.getscriptbytecode) == "function"
+
+			Dumping = true
+			CancelDump = false
+			startDumpButton.Active = false
+			startDumpButton.Text = "Dumping..."
+			cancelDumpButton.Active = true
+			progressFill.Size = UDim2.new(0,0,1,0)
+			dumpStatus.Text = "Preparing export..."
+
+			task.spawn(function()
+				local ok, err = pcall(function()
+				local stats = {
+					Instances = 0,
+					Scripts = 0,
+					SourceRecovered = 0,
+					SourceFiles = 0,
+					BytecodeFiles = 0,
+					Skipped = 0,
+					DecompileFailed = 0,
+					BytecodeFailed = 0,
+					Unrecovered = 0,
+					Failed = 0,
+					InstanceFiles = 0,
+					InstanceFileFailures = 0
+				}
+				local report = {
+					"Dex++ Recursive Dump",
+					"PlaceId: " .. tostring(game.PlaceId),
+					"Timestamp: " .. timestamp,
+					"Output: " .. baseFolder,
+					"Native decompiler: " .. tostring(decompilerReady),
+					"Native bytecode reader: " .. tostring(bytecodeReady),
+					"Note: only instances and source exposed to this client/executor can be exported.",
+					""
+				}
+
+				local siblingIndexCache = {}
+				local segmentCache = {}
+				local function safeSegment(obj)
+					if segmentCache[obj] then return segmentCache[obj] end
+					local siblingIndex = 1
+					local parent = obj.Parent
+					if parent then
+						local indexMap = siblingIndexCache[parent]
+						if not indexMap then
+							indexMap = {}
+							local counts = {}
+							local childrenOk, children = pcall(parent.GetChildren,parent)
+							if childrenOk then
+								for _, child in ipairs(children) do
+									local key = tostring(child.Name) .. "::" .. tostring(child.ClassName)
+									counts[key] = (counts[key] or 0) + 1
+									indexMap[child] = counts[key]
+								end
+							end
+							siblingIndexCache[parent] = indexMap
+						end
+						siblingIndex = indexMap[obj] or 1
+					end
+					local name = env.parsefile(obj.Name):sub(1,90)
+					local className = env.parsefile(obj.ClassName):sub(1,45)
+					local suffix = siblingIndex > 1 and ("_" .. tostring(siblingIndex)) or ""
+					local segment = name .. "__" .. className .. suffix
+					segmentCache[obj] = segment
+					return segment
+				end
+
+				local function relativePath(root,obj)
+					if not obj or obj == root then return "" end
+					local parts = {}
+					local current = obj
+					while current and current ~= root do
+						table.insert(parts,1,safeSegment(current))
+						current = current.Parent
+					end
+					if current ~= root then return safeSegment(obj) end
+					return table.concat(parts,"/")
+				end
+
+				local function fullInstanceName(obj)
+					local ok, fullName = pcall(obj.GetFullName,obj)
+					if ok and type(fullName) == "string" then return fullName end
+					return tostring(obj)
+				end
+
+				local function uniquePath(path)
+					if not options.AvoidOverwrite or not env.isfile then return path end
+					local directory, filename = path:match("^(.*)/([^/]+)$")
+					local stem, extension
+					if filename then stem, extension = filename:match("^(.*)(%.[^%.]+)$") end
+					if not stem then stem, extension = filename or path, "" end
+					local candidate = path
+					local index = 1
+					while true do
+						local checked, exists = pcall(env.isfile,candidate)
+						if not checked or not exists then break end
+						local nextName = stem .. "_" .. tostring(index) .. extension
+						candidate = directory and (directory .. "/" .. nextName) or nextName
+						index += 1
+					end
+					return candidate
+				end
+
+				local function writeFile(path,content)
+					local directory = path:match("^(.*)/[^/]+$")
+					if directory and directory ~= "" then
+						local madeCallOk, made, makeError = pcall(env.ensurefolder,directory)
+						if not madeCallOk then return false,made end
+						if not made then return false,makeError end
+					end
+					local finalPath = uniquePath(path)
+					local written, result = pcall(env.writefile,finalPath,content)
+					if not written then return false,result end
+					if result == false then return false,"writefile returned false" end
+					return true,finalPath
+				end
+
+				local preparedRoots = {}
+				local totalObjects = 0
+				for _, root in ipairs(targets) do
+					local objects = {root}
+					if options.AllDescendants then
+						local descendantsOk, descendants = pcall(root.GetDescendants,root)
+						if descendantsOk and type(descendants) == "table" then
+							for _, descendant in ipairs(descendants) do table.insert(objects,descendant) end
+						else
+							table.insert(report,"WARNING: Could not enumerate descendants of " .. fullInstanceName(root))
+						end
+					end
+					table.insert(preparedRoots,{Root = root,Objects = objects})
+					totalObjects += #objects
+				end
+
+				local processed = 0
+				local cancelled = false
+				local function updateProgress(message)
+					local ratio = totalObjects > 0 and math.clamp(processed / totalObjects,0,1) or 0
+					pcall(function()
+						progressFill.Size = UDim2.new(ratio,0,1,0)
+						dumpStatus.Text = tostring(processed) .. "/" .. tostring(totalObjects) .. " - " .. tostring(message)
+					end)
+				end
+
+				for rootIndex, rootData in ipairs(preparedRoots) do
+					if CancelDump then cancelled = true break end
+					local root = rootData.Root
+				local rootName = safeSegment(root)
+				if #preparedRoots > 1 then rootName = rootName .. "_root" .. tostring(rootIndex) end
+				local rootFolder = baseFolder .. "/" .. rootName
+				local rootFolderCallOk, rootFolderMade, rootFolderError = pcall(env.ensurefolder,rootFolder)
+				if not rootFolderCallOk or not rootFolderMade then
+					stats.Failed += 1
+					table.insert(report,"ROOT FAILED: " .. fullInstanceName(root) .. " | " .. tostring(rootFolderCallOk and rootFolderError or rootFolderMade))
+					if not options.ContinueOnError then cancelled = true break end
+				else
+					local objects = rootData.Objects
+					local hierarchy = {
+						"Root: " .. fullInstanceName(root),
+						"Instance count: " .. tostring(#objects),
+						"",
+						"Relative path | ClassName | FullName"
+					}
+					local combinedSources = {
+						"-- Dex++ combined source dump",
+						"-- Root: " .. fullInstanceName(root),
+						""
+					}
+					stats.Instances += #objects
+
+					for objectIndex, obj in ipairs(objects) do
+						if CancelDump then cancelled = true break end
+						processed += 1
+						local relative = obj == root and rootName or (rootName .. "/" .. relativePath(root,obj))
+						table.insert(hierarchy,relative .. " | " .. obj.ClassName .. " | " .. fullInstanceName(obj))
+
+						if obj:IsA("LuaSourceContainer") then
+							local isModule = obj:IsA("ModuleScript")
+							local isLocal = obj:IsA("LocalScript")
+							local isScript = obj:IsA("Script")
+							local includeScript = (isModule and options.ModuleScripts) or (isLocal and options.LocalScripts) or (isScript and options.Scripts)
+							if includeScript then
+								stats.Scripts += 1
+								local parentRelative = ""
+								if obj ~= root and obj.Parent then parentRelative = relativePath(root,obj.Parent) end
+								local outputDirectory
+								if options.PreserveHierarchy then
+									outputDirectory = rootFolder
+									if parentRelative ~= "" then outputDirectory = outputDirectory .. "/" .. parentRelative end
+								else
+									outputDirectory = rootFolder .. "/Scripts"
+								end
+								local directoryCallOk, directoryMade, directoryError = pcall(env.ensurefolder,outputDirectory)
+								local scriptBase = safeSegment(obj)
+								local sourceRecovered = false
+								local bytecodeRecovered = false
+								if not directoryCallOk or not directoryMade then
+									stats.Failed += 1
+									table.insert(report,"SCRIPT DIRECTORY FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(directoryCallOk and directoryError or directoryMade))
+									if not options.ContinueOnError then cancelled = true break end
+								else
+									if options.Decompile then
+										if decompilerReady then
+										local decompileOk, source = pcall(env.decompile,obj)
+										if decompileOk and type(source) == "string" then
+											sourceRecovered = true
+											stats.SourceRecovered += 1
+											if options.SeparateSources then
+												local writeOk, savedPath = writeFile(outputDirectory .. "/" .. scriptBase .. ".lua",source)
+												if writeOk then
+													stats.SourceFiles += 1
+													table.insert(report,"SOURCE OK: " .. savedPath)
+													else
+													stats.Failed += 1
+														table.insert(report,"SOURCE WRITE FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(savedPath))
+													end
+											end
+											if options.CombinedSources then
+												table.insert(combinedSources,"\n\n-- ==================================================\n-- " .. fullInstanceName(obj) .. "\n-- " .. obj.ClassName .. "\n-- ==================================================\n\n")
+												table.insert(combinedSources,source)
+											end
+										else
+											stats.DecompileFailed += 1
+											stats.Failed += 1
+											 table.insert(report,"DECOMPILE FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(source))
+											if not options.ContinueOnError then cancelled = true break end
+										end
+									else
+										stats.Skipped += 1
+										if stats.Skipped == 1 then table.insert(report,"SOURCE SKIPPED: native decompiler unavailable") end
+									end
+									end
+
+									if options.SaveBytecode then
+									if bytecodeReady then
+										local bytecodeOk, bytecode = pcall(env.getscriptbytecode,obj)
+										if bytecodeOk and type(bytecode) == "string" then
+											bytecodeRecovered = true
+											local writeOk, savedPath = writeFile(outputDirectory .. "/" .. scriptBase .. ".bytecode",bytecode)
+											if writeOk then
+												stats.BytecodeFiles += 1
+												table.insert(report,"BYTECODE OK: " .. savedPath)
+											else
+												stats.Failed += 1
+												table.insert(report,"BYTECODE WRITE FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(savedPath))
+											end
+										else
+											stats.BytecodeFailed += 1
+											stats.Failed += 1
+											table.insert(report,"BYTECODE FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(bytecode))
+											if not options.ContinueOnError then cancelled = true break end
+										end
+									else
+										table.insert(report,"BYTECODE SKIPPED: native bytecode reader unavailable")
+									end
+								end
+
+								if not sourceRecovered and not bytecodeRecovered then stats.Unrecovered += 1 end
+								end
+							end
+						end
+
+						if objectIndex % 10 == 0 or objectIndex == #objects then
+							updateProgress(fullInstanceName(obj))
+							task.wait()
+						end
+					end
+
+					if options.CombinedSources then
+						local combinedOk, combinedPath = writeFile(rootFolder .. "/all_scripts_combined.txt",table.concat(combinedSources,""))
+						if not combinedOk then
+							stats.Failed += 1
+							table.insert(report,"COMBINED SOURCE FILE FAILED: " .. tostring(combinedPath))
+						else
+							table.insert(report,"COMBINED SOURCE FILE OK: " .. combinedPath)
+						end
+					end
+
+					if options.HierarchyManifest then
+						local hierarchyOk, hierarchyPath = writeFile(rootFolder .. "/hierarchy_manifest.txt",table.concat(hierarchy,"\n"))
+						if not hierarchyOk then
+							stats.Failed += 1
+							table.insert(report,"HIERARCHY MANIFEST FAILED: " .. tostring(hierarchyPath))
+						end
+					end
+
+					if options.SaveInstanceTree then
+						if env.saveinstance then
+							local saveOk, saveResult, savedPath = pcall(env.saveinstance,root,rootFolder .. "/FullTree",{
+								Decompile = options.Decompile and decompilerReady,
+								DecompileTimeout = 30,
+								DecompileIgnore = {},
+								IgnoreList = {},
+								SaveBytecode = options.SaveBytecode and bytecodeReady,
+								BytecodeTimeout = 15,
+								SavePlayerCharacters = true,
+								ShowStatus = false
+							})
+							if saveOk and saveResult == true then
+								stats.InstanceFiles += 1
+								table.insert(report,"INSTANCE TREE OK: " .. tostring(savedPath or (rootFolder .. "/FullTree.rbxmx")))
+							else
+								stats.InstanceFileFailures += 1
+								table.insert(report,"INSTANCE TREE FAILED: " .. fullInstanceName(root) .. " | " .. tostring(saveResult))
+								if not options.ContinueOnError then cancelled = true end
+							end
+						else
+							stats.InstanceFileFailures += 1
+							table.insert(report,"INSTANCE TREE FAILED: saveinstance is unavailable")
+						end
+					end
+					table.insert(report,"ROOT COMPLETE: " .. fullInstanceName(root))
+				end
+				if cancelled then break end
+				task.wait()
+			end
+
+				table.insert(report,"")
+				table.insert(report,cancelled and "STATUS: CANCELLED" or "STATUS: COMPLETE")
+				table.insert(report,"Instances found: " .. tostring(stats.Instances))
+				table.insert(report,"Scripts selected: " .. tostring(stats.Scripts))
+				table.insert(report,"Sources recovered: " .. tostring(stats.SourceRecovered))
+				table.insert(report,"Separate Lua files: " .. tostring(stats.SourceFiles))
+				table.insert(report,"Bytecode files: " .. tostring(stats.BytecodeFiles))
+				table.insert(report,"Scripts skipped: " .. tostring(stats.Skipped))
+				table.insert(report,"Decompile failures: " .. tostring(stats.DecompileFailed))
+				table.insert(report,"Bytecode failures: " .. tostring(stats.BytecodeFailed))
+				table.insert(report,"Scripts with no recovered source or bytecode: " .. tostring(stats.Unrecovered))
+				table.insert(report,"Other failures: " .. tostring(stats.Failed))
+				table.insert(report,"Full hierarchy files saved: " .. tostring(stats.InstanceFiles))
+				table.insert(report,"Full hierarchy file failures: " .. tostring(stats.InstanceFileFailures))
+				table.insert(report,"Output folder: " .. baseFolder)
+
+				local reportWriteOk, reportWritePath = true, nil
+				if options.DetailedReport then
+					reportWriteOk, reportWritePath = writeFile(baseFolder .. "/dump_report.txt",table.concat(report,"\n"))
+				end
+
+				local summary = string.format("%s %d instances, %d scripts, %d Lua files, %d bytecode files, %d unrecovered, %d failures.",cancelled and "Cancelled." or "Complete.",stats.Instances,stats.Scripts,stats.SourceFiles,stats.BytecodeFiles,stats.Unrecovered,stats.Failed + stats.InstanceFileFailures)
+				if options.DetailedReport and not reportWriteOk then summary = summary .. " Report write failed: " .. tostring(reportWritePath) end
+				pcall(function()
+					progressFill.Size = UDim2.new(cancelled and (totalObjects > 0 and processed / totalObjects or 0) or 1,0,1,0)
+					dumpStatus.Text = summary
+				end)
+				env.notify("Dex++ Recursive Dump",summary .. " Folder: " .. baseFolder,12)
+			end)
+
+				Dumping = false
+				CancelDump = false
+				startDumpButton.Active = true
+				startDumpButton.Text = "Start Dump"
+				cancelDumpButton.Active = false
+				if not ok then
+					dumpStatus.Text = "Dump error: " .. tostring(err):sub(1,180)
+					env.notify("Dex++ Recursive Dump - Error",tostring(err):sub(1,350),12)
+					warn("Dex++ recursive dump failed: " .. tostring(err))
+				end
+			end)
+		end
+
+		startDumpButton.MouseButton1Click:Connect(startRecursiveDump)
+		refreshSelectionLabel()
+
 	end
 
 	return SaveInstance
@@ -19920,7 +20275,7 @@ Main = (function()
 	Main.Elevated = false
 	Main.AllowDraggableOnMobile = true
 	Main.MissingEnv = {}
-	Main.Version = "4.0 Custom"
+	Main.Version = "4.3 Custom"
 	Main.Mouse = plr:GetMouse()
 	Main.AppControls = {}
 	Main.Apps = Apps
@@ -21475,6 +21830,8 @@ Main = (function()
 		Main.CreateApp({Name = "Console", IconMap = Main.LargeIcons, Icon = "Executor", Window = Console.Window})
 		
 		Main.CreateApp({Name = "Save Instance", IconMap = Main.LargeIcons, Icon = "Book", Window = SaveInstance.Window})
+
+		Main.CreateApp({Name = "Recursive Dump", IconMap = Main.LargeIcons, Icon = "Output", Window = SaveInstance.DumpWindow})
 		
 		Main.CreateApp({Name = "3D Viewer", IconMap = Main.LargeIcons, Icon = "Object", Window = ModelViewer.Window})
 

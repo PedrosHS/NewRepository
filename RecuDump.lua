@@ -1,6 +1,6 @@
 --[[
 	Dex++
-	Version 4.5 Custom - Full GUI + Attributes Recursive Dump
+	Version 4.7 Custom - Saints AutoFarm Technical Explorer
 	
 	Developed by Chillz
 	
@@ -897,7 +897,7 @@ end,
 
 -- Common Locals
 local Main,Lib,Apps,Settings -- Main Containers
-local Explorer, Properties, ScriptViewer, ModelViewer, Notebook -- Major Apps
+local Explorer, Properties, ScriptViewer, ModelViewer, SaveInstance, Notebook -- Major Apps
 local API,RMD,env,service,plr,create,createSimple -- Main Locals
 
 local function initDeps(data)
@@ -920,6 +920,7 @@ local function initAfterMain()
 	Properties = Apps.Properties
 	ScriptViewer = Apps.ScriptViewer
 	ModelViewer = Apps.ModelViewer
+	SaveInstance = Apps.SaveInstance
 	Notebook = Apps.Notebook
 end
 
@@ -1800,6 +1801,7 @@ local function main()
 		context:AddRegistered("INSERT_OBJECT")
 		context:AddRegistered("SAVE_INST")
 		context:AddRegistered("DUMP_TREE", not (env.writefile and env.makefolder and env.ensurefolder))
+		context:AddRegistered("SAINTS_EXPORT", not (env.writefile and env.makefolder and env.ensurefolder))
 		-- context:AddRegistered("CALL_FUNCTION")
 		-- context:AddRegistered("VIEW_CONNECTIONS")
 		-- context:AddRegistered("GET_REFERENCES")
@@ -2264,6 +2266,15 @@ local function main()
 				dumpApp.DumpWindow:Show()
 			else
 				env.notify("Dex++ Recursive Dump", "The dump options window is not ready", 8)
+			end
+		end})
+
+		context:Register("SAINTS_EXPORT",{Name = "Saints AutoFarm - Technical Explorer", IconMap = Explorer.MiscIcons, Icon = "Save", DisabledIcon = "Empty", OnClick = function()
+			local exportApp = Apps and Apps.SaveInstance
+			if exportApp and exportApp.SaintsExportWindow then
+				exportApp.SaintsExportWindow:Show()
+			else
+				env.notify("Saints Technical Export", "The technical export window is not ready", 8)
 			end
 		end})
 
@@ -14625,6 +14636,1174 @@ local function main()
 		end
 
 		startDumpButton.MouseButton1Click:Connect(startRecursiveDump)
+
+		-- Saints AutoFarm technical export: read-only discovery and manual runtime snapshots.
+		local SaintsExporting = false
+		local CancelSaintsExport = false
+		local SaintsOptions = {
+			IncludeFurniture = true,
+			IncludeModules = true,
+			IncludeLocalPlayerData = true,
+			IncludeOwnedPetsAndStrollers = true,
+			IncludeHouseInteriors = true,
+			IncludeSourceWhenAvailable = true,
+			SaveInstanceFiles = true,
+			SnapshotAtStart = true
+		}
+
+		local saintsWindow = Lib.Window.new()
+		saintsWindow:SetTitle("Saints AutoFarm - Technical Explorer")
+		saintsWindow:Resize(450,470)
+		SaveInstance.SaintsExportWindow = saintsWindow
+
+		local saintsContent = saintsWindow.GuiElems.Content
+		local saintsInfo = Instance.new("TextLabel")
+		saintsInfo.Parent = saintsContent
+		saintsInfo.BackgroundTransparency = 1
+		saintsInfo.Position = UDim2.new(0,8,0,2)
+		saintsInfo.Size = UDim2.new(1,-16,0,34)
+		saintsInfo.Font = Enum.Font.SourceSans
+		saintsInfo.TextSize = 13
+		saintsInfo.TextColor3 = Settings.Theme.Text
+		saintsInfo.TextWrapped = true
+		saintsInfo.TextXAlignment = Enum.TextXAlignment.Left
+		saintsInfo.TextYAlignment = Enum.TextYAlignment.Top
+		saintsInfo.Text = "Read-only export. No remotes, prompts, clicks, movement, or game objects will be changed. Other players' private data is excluded."
+
+		local function saintsInput(placeholder, defaultText, y)
+			local box = Instance.new("TextBox")
+			box.Parent = saintsContent
+			box.Position = UDim2.new(0,8,0,y)
+			box.Size = UDim2.new(1,-16,0,22)
+			box.BackgroundColor3 = Settings.Theme.TextBox
+			box.BorderColor3 = Settings.Theme.Outline3
+			box.ClearTextOnFocus = false
+			box.Font = Enum.Font.SourceSans
+			box.TextSize = 14
+			box.TextColor3 = Settings.Theme.Text
+			box.PlaceholderColor3 = Settings.Theme.Text
+			box.PlaceholderText = placeholder
+			box.TextXAlignment = Enum.TextXAlignment.Left
+			box.Text = defaultText
+			return box
+		end
+
+		local saintsFolderBox = saintsInput("Output folder (executor workspace)", Settings.Save.Folder or "DexPlusPlus/saves", 40)
+		local saintsNameBox = saintsInput("Export folder name", "SAINTS_EXPLORER_COMPLETE_EXPORT_{TIMESTAMP}", 66)
+		local saintsSnapshotBox = saintsInput("Snapshot label (example: Bed_During or Ride_After)", "Manual_Snapshot", 92)
+
+		local saintsOptionsFrame = Instance.new("Frame")
+		saintsOptionsFrame.Parent = saintsContent
+		saintsOptionsFrame.Position = UDim2.new(0,5,0,120)
+		saintsOptionsFrame.Size = UDim2.new(1,-10,0,174)
+		saintsOptionsFrame.BackgroundTransparency = 1
+
+		local function addSaintsToggle(key, label, x, y, width)
+			local button = Instance.new("TextButton")
+			button.Parent = saintsOptionsFrame
+			button.Position = UDim2.new(x,0,0,y)
+			button.Size = UDim2.new(width or 0.5,-5,0,24)
+			button.BackgroundColor3 = Settings.Theme.Button
+			button.BorderSizePixel = 0
+			button.Font = Enum.Font.SourceSans
+			button.TextSize = 13
+			button.TextColor3 = Settings.Theme.Text
+			button.TextXAlignment = Enum.TextXAlignment.Left
+			local function refresh()
+				button.Text = (SaintsOptions[key] and "[x] " or "[ ] ") .. label
+			end
+			refresh()
+			button.MouseButton1Click:Connect(function()
+				SaintsOptions[key] = not SaintsOptions[key]
+				refresh()
+			end)
+			return button
+		end
+
+		addSaintsToggle("IncludeFurniture", "House furniture + UseBlocks", 0, 0, 0.5)
+		addSaintsToggle("IncludeModules", "Known and related modules", 0.5, 0, 0.5)
+		addSaintsToggle("IncludeLocalPlayerData", "Local inventory / ailments", 0, 27, 0.5)
+		addSaintsToggle("IncludeOwnedPetsAndStrollers", "Locally owned pets / strollers", 0.5, 27, 0.5)
+		addSaintsToggle("IncludeHouseInteriors", "Local house / interior data", 0, 54, 0.5)
+		addSaintsToggle("IncludeSourceWhenAvailable", "Decompile module source if available", 0.5, 54, 0.5)
+		addSaintsToggle("SaveInstanceFiles", "Save furniture / model RBXMX", 0, 81, 0.5)
+		addSaintsToggle("SnapshotAtStart", "Capture snapshot at export start", 0.5, 81, 0.5)
+
+		local saintsStatus = Instance.new("TextLabel")
+		saintsStatus.Parent = saintsContent
+		saintsStatus.BackgroundTransparency = 1
+		saintsStatus.Position = UDim2.new(0,8,1,-82)
+		saintsStatus.Size = UDim2.new(1,-16,0,28)
+		saintsStatus.Font = Enum.Font.SourceSans
+		saintsStatus.TextSize = 13
+		saintsStatus.TextColor3 = Settings.Theme.Text
+		saintsStatus.TextXAlignment = Enum.TextXAlignment.Left
+		saintsStatus.TextYAlignment = Enum.TextYAlignment.Center
+		saintsStatus.TextWrapped = true
+		saintsStatus.Text = "Ready. Open from Explorer or run a manual snapshot."
+
+		local saintsProgressBack = Instance.new("Frame")
+		saintsProgressBack.Parent = saintsContent
+		saintsProgressBack.Position = UDim2.new(0,8,1,-50)
+		saintsProgressBack.Size = UDim2.new(1,-16,0,7)
+		saintsProgressBack.BackgroundColor3 = Color3.fromRGB(55,55,55)
+		saintsProgressBack.BorderSizePixel = 0
+		saintsProgressBack.ClipsDescendants = true
+		local saintsProgressFill = Instance.new("Frame")
+		saintsProgressFill.Parent = saintsProgressBack
+		saintsProgressFill.Size = UDim2.new(0,0,1,0)
+		saintsProgressFill.BackgroundColor3 = Color3.fromRGB(35,130,210)
+		saintsProgressFill.BorderSizePixel = 0
+
+		local saintsButtons = Instance.new("Frame")
+		saintsButtons.Parent = saintsContent
+		saintsButtons.BackgroundTransparency = 1
+		saintsButtons.Position = UDim2.new(0,5,1,-28)
+		saintsButtons.Size = UDim2.new(1,-10,0,24)
+
+		local saintsStartButton = Instance.new("TextButton")
+		saintsStartButton.Parent = saintsButtons
+		saintsStartButton.Position = UDim2.new(0,0,0,0)
+		saintsStartButton.Size = UDim2.new(0.48,-3,1,0)
+		saintsStartButton.BackgroundColor3 = Color3.fromRGB(35,105,170)
+		saintsStartButton.BorderSizePixel = 0
+		saintsStartButton.Font = Enum.Font.SourceSansBold
+		saintsStartButton.TextSize = 13
+		saintsStartButton.TextColor3 = Color3.new(1,1,1)
+		saintsStartButton.Text = "Start Technical Export"
+
+		local saintsSnapshotButton = Instance.new("TextButton")
+		saintsSnapshotButton.Parent = saintsButtons
+		saintsSnapshotButton.Position = UDim2.new(0.48,2,0,0)
+		saintsSnapshotButton.Size = UDim2.new(0.29,-3,1,0)
+		saintsSnapshotButton.BackgroundColor3 = Settings.Theme.Button
+		saintsSnapshotButton.BorderSizePixel = 0
+		saintsSnapshotButton.Font = Enum.Font.SourceSans
+		saintsSnapshotButton.TextSize = 12
+		saintsSnapshotButton.TextColor3 = Settings.Theme.Text
+		saintsSnapshotButton.Text = "Capture Snapshot"
+
+		local saintsCancelButton = Instance.new("TextButton")
+		saintsCancelButton.Parent = saintsButtons
+		saintsCancelButton.Position = UDim2.new(0.77,2,0,0)
+		saintsCancelButton.Size = UDim2.new(0.23,-2,1,0)
+		saintsCancelButton.BackgroundColor3 = Color3.fromRGB(65,65,65)
+		saintsCancelButton.BorderSizePixel = 0
+		saintsCancelButton.Font = Enum.Font.SourceSans
+		saintsCancelButton.TextSize = 13
+		saintsCancelButton.TextColor3 = Color3.new(1,1,1)
+		saintsCancelButton.Text = "Cancel"
+		saintsCancelButton.Active = false
+
+		local function saintsBaseFolder()
+			local outputFolder = env.normalizepath(saintsFolderBox.Text)
+			local exportName = tostring(saintsNameBox.Text or "")
+				:gsub("{TIMESTAMP}",os.date("%Y%m%d_%H%M%S"))
+				:gsub("^%s+",""):gsub("%s+$","")
+			if exportName == "" then return nil, "Enter an export folder name" end
+			local base = env.normalizepath(env.joinpath(outputFolder,exportName))
+			if base == "" then return nil, "The output folder is invalid" end
+			return base
+		end
+
+		local function saintsEnsureFolder(path)
+			local callOk, made, message = pcall(env.ensurefolder,path)
+			if not callOk then return false,tostring(made) end
+			if not made then return false,tostring(message or "Could not create folder") end
+			return true,path
+		end
+
+		local function saintsUniquePath(path)
+			if not env.isfile then return path end
+			local directory, filename = path:match("^(.*)/([^/]+)$")
+			local stem, extension = (filename or path):match("^(.*)(%.[^%.]+)$")
+			stem = stem or filename or path
+			extension = extension or ""
+			local candidate = path
+			local index = 1
+			while true do
+				local checked, exists = pcall(env.isfile,candidate)
+				if not checked or not exists then break end
+				candidate = (directory and directory .. "/" or "") .. stem .. "_" .. tostring(index) .. extension
+				index += 1
+			end
+			return candidate
+		end
+
+		local function saintsWrite(path, content)
+			local directory = path:match("^(.*)/[^/]+$")
+			if directory and directory ~= "" then
+				local folderOk, folderError = saintsEnsureFolder(directory)
+				if not folderOk then return false,folderError end
+			end
+			local finalPath = saintsUniquePath(path)
+			local writeOk, result = pcall(env.writefile,finalPath,content)
+			if not writeOk then return false,tostring(result) end
+			if result == false then return false,"writefile returned false" end
+			return true,finalPath
+		end
+
+		local function saintsJson(path, data)
+			local encodeOk, json = pcall(service.HttpService.JSONEncode,service.HttpService,data)
+			if not encodeOk or type(json) ~= "string" then return false,tostring(json) end
+			return saintsWrite(path,json)
+		end
+
+		local function saintsSafeSegment(value)
+			return env.parsefile(tostring(value or "Unnamed")):sub(1,90)
+		end
+
+		local function saintsFullName(obj)
+			local ok, value = pcall(obj.GetFullName,obj)
+			return ok and tostring(value) or tostring(obj)
+		end
+
+		local function saintsRelativePath(root,obj)
+			if not root or not obj or obj == root then return "" end
+			local parts = {}
+			local current = obj
+			while current and current ~= root do
+				table.insert(parts,1,saintsSafeSegment(current.Name) .. "__" .. saintsSafeSegment(current.ClassName))
+				current = current.Parent
+			end
+			if current ~= root then return saintsSafeSegment(obj.Name) end
+			return table.concat(parts,"/")
+		end
+
+		local function saintsFinite(value)
+			if value ~= value then return "NaN" end
+			if value == math.huge then return "Infinity" end
+			if value == -math.huge then return "-Infinity" end
+			return value
+		end
+
+		local function saintsEncode(value, root, depth, seen)
+			depth = depth or 0
+			seen = seen or {}
+			local valueType = typeof(value)
+			local result = {type = valueType, supported = true}
+			if value == nil then
+				result.value = "<nil>"
+			elseif valueType == "string" or valueType == "boolean" then
+				result.value = value
+			elseif valueType == "number" then
+				result.value = saintsFinite(value)
+			elseif valueType == "Vector2" or valueType == "Vector2int16" then
+				result.value = {x=value.X,y=value.Y}
+			elseif valueType == "Vector3" or valueType == "Vector3int16" then
+				result.value = {x=value.X,y=value.Y,z=value.Z}
+			elseif valueType == "Color3" then
+				result.value = {r=value.R,g=value.G,b=value.B}
+			elseif valueType == "BrickColor" then
+				result.value = {number=value.Number,name=value.Name}
+			elseif valueType == "UDim" then
+				result.value = {scale=value.Scale,offset=value.Offset}
+			elseif valueType == "UDim2" then
+				result.value = {x={scale=value.X.Scale,offset=value.X.Offset},y={scale=value.Y.Scale,offset=value.Y.Offset}}
+			elseif valueType == "CFrame" then
+				local components = {value:GetComponents()}
+				for index, component in ipairs(components) do components[index] = saintsFinite(component) end
+				result.value = components
+			elseif valueType == "NumberRange" then
+				result.value = {min=value.Min,max=value.Max}
+			elseif valueType == "Rect" then
+				result.value = {min={x=value.Min.X,y=value.Min.Y},max={x=value.Max.X,y=value.Max.Y}}
+			elseif valueType == "NumberSequence" then
+				result.value = {}
+				for _, point in ipairs(value.Keypoints) do table.insert(result.value,{time=point.Time,value=point.Value,envelope=point.Envelope}) end
+			elseif valueType == "ColorSequence" then
+				result.value = {}
+				for _, point in ipairs(value.Keypoints) do table.insert(result.value,{time=point.Time,color={r=point.Value.R,g=point.Value.G,b=point.Value.B}}) end
+			elseif valueType == "EnumItem" then
+				result.value = {enumType=value.EnumType.Name,name=value.Name,numericValue=value.Value}
+			elseif valueType == "Instance" then
+				local inside = false
+				if root then local ok, valueInside = pcall(value.IsDescendantOf,value,root); inside = ok and valueInside == true end
+				result.value = {name=tostring(value.Name),className=tostring(value.ClassName),fullName=saintsFullName(value),relativePath=inside and saintsRelativePath(root,value) or nil}
+			elseif valueType == "Ray" then
+				result.value = {origin={x=value.Origin.X,y=value.Origin.Y,z=value.Origin.Z},direction={x=value.Direction.X,y=value.Direction.Y,z=value.Direction.Z}}
+			elseif valueType == "Axes" then
+				result.value = {x=value.X,y=value.Y,z=value.Z}
+			elseif valueType == "Faces" then
+				result.value = {top=value.Top,bottom=value.Bottom,left=value.Left,right=value.Right,front=value.Front,back=value.Back}
+			elseif valueType == "PhysicalProperties" then
+				result.value = {density=value.Density,friction=value.Friction,elasticity=value.Elasticity,frictionWeight=value.FrictionWeight,elasticityWeight=value.ElasticityWeight}
+			elseif valueType == "Font" then
+				local okFamily,family=pcall(function() return value.Family end)
+				local okWeight,weight=pcall(function() return value.Weight.Name end)
+				local okStyle,style=pcall(function() return value.Style.Name end)
+				result.value = {family=okFamily and family or nil,weight=okWeight and weight or nil,style=okStyle and style or nil}
+			elseif valueType == "DateTime" then
+				local okMillis,millis=pcall(function() return value.UnixTimestampMillis end)
+				result.value = {unixTimestampMillis=okMillis and millis or tostring(value)}
+			elseif valueType == "table" then
+				if depth >= 5 then
+					result.supported = false
+					result.value = "TABLE_DEPTH_LIMIT"
+				elseif seen[value] then
+					result.supported = false
+					result.value = "RECURSIVE_TABLE_REFERENCE"
+				else
+					seen[value] = true
+					local nested = {}
+					for key, item in pairs(value) do
+						nested[tostring(key)] = saintsEncode(item,root,depth+1,seen)
+					end
+					seen[value] = nil
+					result.value = nested
+				end
+			else
+				result.supported = false
+				result.value = tostring(value)
+			end
+			return result
+		end
+
+		local function saintsCollectTree(root)
+			local objects = {}
+			if typeof(root) ~= "Instance" then return objects end
+			table.insert(objects,root)
+			local ok, descendants = pcall(root.GetDescendants,root)
+			if ok and type(descendants) == "table" then
+				for _, obj in ipairs(descendants) do table.insert(objects,obj) end
+			end
+			return objects
+		end
+
+		local function saintsCaptureObject(obj, root)
+			local entry = {
+				name = tostring(obj.Name),
+				className = tostring(obj.ClassName),
+				fullName = saintsFullName(obj),
+				path = saintsRelativePath(root,obj),
+				attributes = {},
+				tags = {},
+				properties = {}
+			}
+			local archivableOk, archivable = pcall(function() return obj.Archivable end)
+			if archivableOk then entry.archivable = archivable end
+			local parentOk, parent = pcall(function() return obj.Parent end)
+			if parentOk and parent then entry.parent = saintsFullName(parent) end
+			local attributesOk, attributes = pcall(obj.GetAttributes,obj)
+			if attributesOk and type(attributes) == "table" then
+				for name, value in pairs(attributes) do entry.attributes[tostring(name)] = saintsEncode(value,root) end
+			else
+				entry.attributesReadError = tostring(attributes)
+			end
+			local tagsOk, tags = pcall(service.CollectionService.GetTags,service.CollectionService,obj)
+			if tagsOk and type(tags) == "table" then
+				for _, tag in ipairs(tags) do table.insert(entry.tags,tostring(tag)) end
+				table.sort(entry.tags)
+			else
+				entry.tagsReadError = tostring(tags)
+			end
+			local function readProperties(propertyNames)
+				for _, propertyName in ipairs(propertyNames) do
+					local ok, value = pcall(function() return obj[propertyName] end)
+					if ok and value ~= nil then entry.properties[propertyName] = saintsEncode(value,root) end
+				end
+			end
+			readProperties({"Name","ClassName","Archivable","Parent"})
+			local function isA(className)
+				local ok, value = pcall(obj.IsA,obj,className)
+				return ok and value == true
+			end
+			if isA("BasePart") then
+				readProperties({"Position","CFrame","Orientation","Size","Anchored","CanCollide","CanTouch","CanQuery","Transparency","LocalTransparencyModifier","Material","Color","Reflectance","Massless","CollisionGroup","AssemblyLinearVelocity","AssemblyAngularVelocity","CustomPhysicalProperties","CastShadow"})
+			end
+			if isA("Model") then
+				local primaryOk, primary = pcall(function() return obj.PrimaryPart end)
+				if primaryOk then entry.primaryPart = saintsEncode(primary,root) end
+				local pivotOk, pivot = pcall(obj.GetPivot,obj)
+				if pivotOk then entry.pivot = saintsEncode(pivot,root) else entry.pivotError = tostring(pivot) end
+				local boundsOk, boundsCFrame, boundsSize = pcall(obj.GetBoundingBox,obj)
+				if boundsOk then entry.boundingBox = {cframe=saintsEncode(boundsCFrame,root),size=saintsEncode(boundsSize,root)} else entry.boundingBoxError = tostring(boundsCFrame) end
+			end
+			if isA("Attachment") then
+				readProperties({"Position","Orientation","CFrame","WorldPosition","WorldOrientation","WorldCFrame","Axis","SecondaryAxis"})
+			end
+			if isA("Constraint") then
+				readProperties({"Enabled","Active","Visible","Attachment0","Attachment1","Restitution","LimitsEnabled","UpperAngle","LowerAngle","MaxForce","MaxTorque","Responsiveness","RigidityEnabled","Mode","Length","CurrentDistance"})
+			end
+			if isA("ProximityPrompt") then
+				readProperties({"ActionText","ObjectText","Enabled","HoldDuration","MaxActivationDistance","RequiresLineOfSight","KeyboardKeyCode","GamepadKeyCode","Style","ClickablePrompt","Exclusivity"})
+			end
+			if isA("ClickDetector") then readProperties({"MaxActivationDistance","CursorIcon"}) end
+			if isA("TouchTransmitter") then readProperties({"Parent"}) end
+			if isA("Seat") or isA("VehicleSeat") then readProperties({"Disabled","Occupant","Throttle","Steer","Torque","TurnSpeed","MaxSpeed"}) end
+			if isA("Humanoid") then readProperties({"Health","MaxHealth","WalkSpeed","JumpPower","JumpHeight","MoveDirection","Sit","PlatformStand","RigType","UseJumpPower","HipHeight","FloorMaterial","State"}) end
+			if isA("GuiObject") then readProperties({"Visible","Active","Selectable","Interactable","Position","Size","AnchorPoint","AutomaticSize","LayoutOrder","ZIndex","Rotation","ClipsDescendants","BackgroundColor3","BackgroundTransparency","BorderColor3","BorderSizePixel"}) end
+			if isA("LayerCollector") then readProperties({"Enabled","DisplayOrder","IgnoreGuiInset","ResetOnSpawn","ZIndexBehavior"}) end
+			if isA("ValueBase") then
+				local valueOk, value = pcall(function() return obj.Value end)
+				if valueOk then entry.value = saintsEncode(value,root) else entry.valueReadError = tostring(value) end
+			end
+			return entry
+		end
+
+		local function saintsFindDescendant(root, wantedName)
+			if not root then return nil end
+			local wanted = tostring(wantedName):lower()
+			local rootOk, rootName = pcall(function() return root.Name:lower() end)
+			if rootOk and rootName == wanted then return root end
+			local ok, descendants = pcall(root.GetDescendants,root)
+			if ok then
+				for _, obj in ipairs(descendants) do
+					local nameOk, name = pcall(function() return obj.Name:lower() end)
+					if nameOk and name == wanted then return obj end
+				end
+			end
+			return nil
+		end
+
+		local function saintsGetAttribute(obj, attributeName)
+			local ok, attrs = pcall(obj.GetAttributes,obj)
+			if ok and type(attrs) == "table" then
+				for key, value in pairs(attrs) do
+					if tostring(key):lower() == tostring(attributeName):lower() then return value end
+				end
+			end
+			return nil
+		end
+
+		local function saintsReadNamedValue(root, wantedName)
+			local found = saintsFindDescendant(root,wantedName)
+			if found then
+				local ok, isValue = pcall(found.IsA,found,"ValueBase")
+				if ok and isValue then
+					local valueOk, value = pcall(function() return found.Value end)
+					if valueOk then return value,found end
+				end
+				local attr = saintsGetAttribute(found,"Value")
+				if attr ~= nil then return attr,found end
+			end
+			local attribute = saintsGetAttribute(root,wantedName)
+			if attribute ~= nil then return attribute,root end
+			return nil,nil
+		end
+
+		local function saintsWriteTree(root, path, report)
+			if not SaintsOptions.SaveInstanceFiles or not env.saveinstance then
+				table.insert(report,"RBXMX UNAVAILABLE: saveinstance not selected or not supported | " .. saintsFullName(root))
+				return false
+			end
+			local ok, result, savedPath = pcall(env.saveinstance,root,path,{
+				Decompile=false,SaveBytecode=false,IgnoreNotArchivable=false,SaveNotCreatable=true,
+				IgnoreDefaultProperties=false,SavePlayerCharacters=false,IsolatePlayers=false,
+				IsolateLocalPlayer=false,IsolateStarterPlayer=false,ShowStatus=false
+			})
+			if ok and result == true then
+				table.insert(report,"RBXMX OK: " .. tostring(savedPath or path))
+				return true
+			end
+			table.insert(report,"RBXMX UNAVAILABLE: " .. saintsFullName(root) .. " | " .. tostring(result))
+			return false
+		end
+
+		local function saintsGetOwnedModels(allInstances, keyword)
+			local found = {}
+			local localPlayer = service.Players.LocalPlayer
+			if not localPlayer then return found end
+			local function ownedByLocal(obj)
+				local ok, attrs = pcall(obj.GetAttributes,obj)
+				if ok and type(attrs) == "table" then
+					for key, value in pairs(attrs) do
+						local lower = tostring(key):lower()
+						if lower == "owneruserid" or lower == "owner_user_id" or lower == "ownerid" then
+							if tostring(value) == tostring(localPlayer.UserId) then return true end
+						elseif lower == "owner" or lower == "ownername" or lower == "playername" then
+							if tostring(value) == tostring(localPlayer.Name) then return true end
+						end
+					end
+				end
+				local childrenOk, children = pcall(obj.GetDescendants,obj)
+				if childrenOk then
+					for _, child in ipairs(children) do
+						local childName = tostring(child.Name):lower()
+						if childName == "owneruserid" or childName == "owner_user_id" or childName == "ownerid" then
+							local valueOk, value = pcall(function() return child.Value end)
+							if valueOk and tostring(value) == tostring(localPlayer.UserId) then return true end
+						elseif childName == "owner" or childName == "ownerplayer" or childName == "ownername" then
+							local valueOk, value = pcall(function() return child.Value end)
+							if valueOk and (value == localPlayer or tostring(value) == tostring(localPlayer.Name)) then return true end
+						end
+					end
+				end
+				return false
+			end
+			for _, obj in ipairs(allInstances) do
+				local modelOk, isModel = pcall(obj.IsA,obj,"Model")
+				if modelOk and isModel then
+					local name = tostring(obj.Name):lower()
+					local matches = name:find(keyword,1,true) ~= nil
+					if keyword == "pet" then
+						matches = matches or saintsGetAttribute(obj,"pet_id") ~= nil or saintsGetAttribute(obj,"pet_unique") ~= nil
+					end
+					if matches and ownedByLocal(obj) then table.insert(found,obj) end
+				end
+			end
+			return found
+		end
+
+		local function saintsCaptureSnapshot(baseFolder, label, report)
+			local localPlayer = service.Players.LocalPlayer
+			local workspaceService = service.Workspace or workspace
+			local snapshot = {
+				format = "Saints AutoFarm Read-Only Runtime Snapshot v1",
+				placeId = game.PlaceId,
+				timestamp = os.date("%Y-%m-%d %H:%M:%S"),
+				label = tostring(label or "Snapshot"),
+				readOnly = true,
+				noRemoteCalls = true,
+				noInteractionsTriggered = true,
+				otherPlayersPrivateDataExcluded = true
+			}
+			if localPlayer then
+				snapshot.localPlayer = saintsCaptureObject(localPlayer,localPlayer)
+				local character = localPlayer.Character
+				if character then
+					snapshot.character = {}
+					for _, obj in ipairs(saintsCollectTree(character)) do table.insert(snapshot.character,saintsCaptureObject(obj,character)) end
+				else
+					snapshot.character = "UNAVAILABLE: LocalPlayer.Character is nil"
+				end
+			else
+				snapshot.localPlayer = "UNAVAILABLE: LocalPlayer is nil"
+			end
+			local allOk, allInstances = pcall(game.GetDescendants,game)
+			allInstances = allOk and allInstances or {}
+			local ownedPets = saintsGetOwnedModels(allInstances,"pet")
+			local ownedStrollers = saintsGetOwnedModels(allInstances,"stroller")
+			snapshot.locallyOwnedPets = {}
+			for _, model in ipairs(ownedPets) do
+				local tree = {}
+				for _, obj in ipairs(saintsCollectTree(model)) do table.insert(tree,saintsCaptureObject(obj,model)) end
+				table.insert(snapshot.locallyOwnedPets,{root=saintsFullName(model),instances=tree})
+			end
+			snapshot.locallyOwnedStrollers = {}
+			for _, model in ipairs(ownedStrollers) do
+				local tree = {}
+				for _, obj in ipairs(saintsCollectTree(model)) do table.insert(tree,saintsCaptureObject(obj,model)) end
+				table.insert(snapshot.locallyOwnedStrollers,{root=saintsFullName(model),instances=tree})
+			end
+			if #ownedPets == 0 then snapshot.petStatus = "UNAVAILABLE: no pet model with a readable local-owner marker was found" end
+			if #ownedStrollers == 0 then snapshot.strollerStatus = "UNAVAILABLE: no stroller model with a readable local-owner marker was found" end
+			local hrp = localPlayer and localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				local posOk, position = pcall(function() return hrp.Position end)
+				local cfOk, cframe = pcall(function() return hrp.CFrame end)
+				snapshot.characterPosition = {position=posOk and saintsEncode(position),cframe=cfOk and saintsEncode(cframe)}
+			else
+				snapshot.characterPosition = "UNAVAILABLE: HumanoidRootPart not found"
+			end
+			local path = baseFolder .. "/RuntimeTests/" .. saintsSafeSegment(label) .. "_" .. os.date("%Y%m%d_%H%M%S") .. ".json"
+			local writeOk, savedPath = saintsJson(path,snapshot)
+			if writeOk then
+				table.insert(report,"RUNTIME SNAPSHOT OK: " .. savedPath)
+				return true,savedPath
+			end
+			table.insert(report,"RUNTIME SNAPSHOT FAILED: " .. tostring(savedPath))
+			return false,savedPath
+		end
+
+		local function saintsModuleAnalysis(source)
+			local analysis = {functionCandidates={},requireCandidates={},eventCandidates={},stateHintLines={},typeAnnotations={}}
+			local seenFunctions,seenRequires,seenEvents,seenHints,seenTypes = {},{},{},{},{}
+			local lineNumber = 0
+			for line in (tostring(source) .. "\n"):gmatch("(.-)\n") do
+				lineNumber += 1
+				local functionName, parameters = line:match("function%s+([%w_%.:]+)%s*%(([^)]*)%)")
+				if not functionName then functionName,parameters = line:match("local%s+function%s+([%w_]+)%s*%(([^)]*)%)") end
+				if not functionName then functionName,parameters = line:match("([%w_%.:]+)%s*=%s*function%s*%(([^)]*)%)") end
+				if functionName then
+					local key = functionName .. "(" .. parameters .. ")"
+					if not seenFunctions[key] then
+						seenFunctions[key] = true
+						table.insert(analysis.functionCandidates,{line=lineNumber,name=functionName,parameters=parameters,classification="static declaration candidate; public visibility not guaranteed"})
+					end
+				end
+				if line:find("require",1,true) then
+					local key = line:match("require%s*%((.-)%)") or line
+					if not seenRequires[key] then seenRequires[key]=true table.insert(analysis.requireCandidates,{line=lineNumber,expression=key,sourceLine=line:sub(1,240)}) end
+				end
+				if line:find(":Connect",1,true) or line:find("GetAttributeChangedSignal",1,true) or line:find(".Changed",1,true) or line:find(".Event",1,true) then
+					local key = line:sub(1,240)
+					if not seenEvents[key] then seenEvents[key]=true table.insert(analysis.eventCandidates,{line=lineNumber,sourceLine=key}) end
+				end
+				local lower = line:lower()
+				if lower:find("state",1,true) or lower:find("ailment",1,true) or lower:find("need",1,true) or lower:find("equipped",1,true) or lower:find("inventory",1,true) or lower:find("pet",1,true) or lower:find("walk",1,true) or lower:find("ride",1,true) or lower:find("stroller",1,true) or lower:find("leash",1,true) then
+					local key = line:sub(1,240)
+					if not seenHints[key] then seenHints[key]=true table.insert(analysis.stateHintLines,{line=lineNumber,sourceLine=key}) end
+				end
+				if line:find("---@param",1,true) or line:find("---@return",1,true) or line:find("@param",1,true) or line:find("@return",1,true) then
+					local key = line:sub(1,240)
+					if not seenTypes[key] then seenTypes[key]=true table.insert(analysis.typeAnnotations,{line=lineNumber,annotation=key}) end
+				end
+			end
+			analysis.note = "Static text analysis only. These are source-code candidates, not runtime-confirmed public APIs or verified parameter types. Modules are not required or executed."
+			return analysis
+		end
+
+		local function saintsCaptureLocalData(localPlayer, root)
+			local result = {}
+			if not localPlayer then return result end
+			local keywords = {"inventory","equipped","pet","stroller","ailment","need","food","toy","baby","leash","house","interior","clientdata"}
+			local function relevant(name)
+				local lower = tostring(name):lower()
+				for _, keyword in ipairs(keywords) do if lower:find(keyword,1,true) then return true end end
+				return false
+			end
+			local objects = saintsCollectTree(localPlayer)
+			local included = {}
+			for _, obj in ipairs(objects) do
+				if relevant(obj.Name) then
+					included[obj] = true
+					local descendantsOk, descendants = pcall(obj.GetDescendants,obj)
+					if descendantsOk then for _, descendant in ipairs(descendants) do included[descendant] = true end end
+				end
+			end
+			for _, obj in ipairs(objects) do
+				if included[obj] then table.insert(result,saintsCaptureObject(obj,root or localPlayer)) end
+			end
+			return result
+		end
+
+		local function saintsCreateZip(baseFolder, requestedZipPath)
+			if type(env.appendfile) ~= "function" or type(env.listfiles) ~= "function" or type(env.readfile) ~= "function" or type(env.isfile) ~= "function" or type(env.isfolder) ~= "function" then
+				return false,"ZIP unavailable: executor must expose appendfile, listfiles, readfile, isfile, and isfolder"
+			end
+			if type(bit32) ~= "table" then return false,"ZIP unavailable: bit32 is not available for CRC32" end
+			local files = {}
+			local visited = {}
+			local function visit(folder)
+				if visited[folder] then return end
+				visited[folder] = true
+				local listOk, entries = pcall(env.listfiles,folder)
+				if not listOk or type(entries) ~= "table" then error("listfiles failed for " .. tostring(folder) .. ": " .. tostring(entries)) end
+				for _, rawPath in ipairs(entries) do
+					local path = tostring(rawPath):gsub("\\","/"):gsub("/+$","")
+					local folderOk, isFolder = pcall(env.isfolder,path)
+					if folderOk and isFolder then
+						visit(path)
+					else
+						local fileOk, isFile = pcall(env.isfile,path)
+						if fileOk and isFile then table.insert(files,path) end
+					end
+				end
+			end
+			local scanOk, scanError = pcall(visit,baseFolder)
+			if not scanOk then return false,tostring(scanError) end
+			if #files == 0 then return false,"ZIP unavailable: no files found in export folder" end
+			if #files > 65535 then return false,"ZIP unavailable: classic ZIP supports at most 65535 files" end
+			local function u16(number)
+				number = math.floor(number or 0) % 65536
+				return string.char(number % 256, math.floor(number / 256) % 256)
+			end
+			local function u32(number)
+				number = math.floor(number or 0) % 4294967296
+				return string.char(number % 256, math.floor(number / 256) % 256, math.floor(number / 65536) % 256, math.floor(number / 16777216) % 256)
+			end
+			local crcTable = {}
+			for index = 0,255 do
+				local value = index
+				for _ = 1,8 do
+					if bit32.band(value,1) == 1 then value = bit32.bxor(bit32.rshift(value,1),0xEDB88320) else value = bit32.rshift(value,1) end
+				end
+				crcTable[index] = value
+			end
+			local function crc32(data)
+				local value = 0xFFFFFFFF
+				for index = 1,#data do
+					local lookup = bit32.band(bit32.bxor(value,string.byte(data,index)),255)
+					value = bit32.bxor(bit32.rshift(value,8),crcTable[lookup])
+				end
+				return bit32.bxor(value,0xFFFFFFFF)
+			end
+			local now = os.date("*t")
+			local dosTime = bit32.bor(bit32.lshift(now.hour or 0,11),bit32.lshift(now.min or 0,5),math.floor((now.sec or 0)/2))
+			local dosDate = bit32.bor(bit32.lshift(math.max((now.year or 1980)-1980,0),9),bit32.lshift(now.month or 1,5),now.day or 1)
+			local zipPath = requestedZipPath or (baseFolder .. ".zip")
+			if not requestedZipPath then zipPath = saintsUniquePath(zipPath) end
+			local initOk, initError = pcall(env.writefile,zipPath,"")
+			if not initOk then return false,"Could not initialize ZIP: " .. tostring(initError) end
+			local function append(data)
+				local appendOk, appendError = pcall(env.appendfile,zipPath,data)
+				if not appendOk or appendError == false then error("appendfile failed: " .. tostring(appendError)) end
+			end
+			local centralEntries = {}
+			local offset = 0
+			local prefix = baseFolder:gsub("\\","/") .. "/"
+			table.sort(files)
+			local buildOk, buildError = pcall(function()
+				for _, filePath in ipairs(files) do
+					local readOk, data = pcall(env.readfile,filePath)
+					if not readOk or type(data) ~= "string" then error("readfile failed for " .. tostring(filePath) .. ": " .. tostring(data)) end
+					if #data > 4294967295 then error("file exceeds classic ZIP size limit: " .. tostring(filePath)) end
+					local normalized = tostring(filePath):gsub("\\","/")
+					local relative = normalized
+					local prefixAt = normalized:find(prefix,1,true)
+					if prefixAt then relative = normalized:sub(prefixAt + #prefix) end
+					relative = relative:gsub("^/+","")
+					if relative == "" then relative = normalized:match("([^/]+)$") or "export_file" end
+					local filename = relative
+					local crc = crc32(data)
+					local size = #data
+					local localHeader = "PK" .. string.char(3,4) .. u16(20) .. u16(2048) .. u16(0) .. u16(dosTime) .. u16(dosDate) .. u32(crc) .. u32(size) .. u32(size) .. u16(#filename) .. u16(0) .. filename
+					append(localHeader)
+					append(data)
+					local centralHeader = "PK" .. string.char(1,2) .. u16(20) .. u16(20) .. u16(2048) .. u16(0) .. u16(dosTime) .. u16(dosDate) .. u32(crc) .. u32(size) .. u32(size) .. u16(#filename) .. u16(0) .. u16(0) .. u16(0) .. u16(0) .. u32(0) .. u32(offset) .. filename
+					table.insert(centralEntries,centralHeader)
+					offset += #localHeader + size
+				end
+				local centralOffset = offset
+				local centralDirectory = table.concat(centralEntries)
+				append(centralDirectory)
+				offset += #centralDirectory
+				local endRecord = "PK" .. string.char(5,6) .. u16(0) .. u16(0) .. u16(#files) .. u16(#files) .. u32(#centralDirectory) .. u32(centralOffset) .. u16(0)
+				append(endRecord)
+			end)
+			if not buildOk then return false,tostring(buildError) end
+			return true,zipPath
+		end
+		local function saintsStartExport()
+			if SaintsExporting then return end
+			if not env.writefile or not env.makefolder or not env.ensurefolder then
+				env.notify("Saints Technical Export","Executor filesystem functions are unavailable",9)
+				return
+			end
+			local baseFolder, pathError = saintsBaseFolder()
+			if not baseFolder then env.notify("Saints Technical Export",tostring(pathError),8) return end
+			local folderOk, folderError = saintsEnsureFolder(baseFolder)
+			if not folderOk then env.notify("Saints Technical Export",tostring(folderError),9) return end
+			local folderNames = {"HouseFurniture","UseBlocks","FurnitureAttributes","FurnitureConfigurations","Modules","Ailments","Inventory","Strollers","PetStates","CharacterStates","InteriorTransitions","RuntimeTests"}
+			for _, folderName in ipairs(folderNames) do
+				local ok, err = saintsEnsureFolder(baseFolder .. "/" .. folderName)
+				if not ok then env.notify("Saints Technical Export",tostring(err),9) return end
+			end
+			saintsWrite(baseFolder .. "/RuntimeTests/README.txt",table.concat({
+				"Manual read-only runtime snapshots. No game actions are performed by this tool.",
+				"Enter a label in the Snapshot label box and click Capture Snapshot during normal play.",
+				"Suggested labels: Bed_Before, Bed_During, Bed_After, PetBed_Before, PetBed_During, PetBed_After, Shower_During, Bathtub_During, Toilet_During, FoodBowl_During, WaterBowl_During, Ride_During, Walk_During, House_Entering, House_Exited, Respawn_After.",
+				"Snapshots record only the local player, readable locally-owned pet/stroller instances, and their currently visible properties/attributes.",
+				"If ownership cannot be proven from readable local-owner markers, the object is marked UNAVAILABLE rather than including another player's data."
+			},"\n"))
+			Settings.Save.Folder = env.normalizepath(saintsFolderBox.Text)
+			pcall(Main.SaveCurrentSettings)
+			SaintsExporting = true
+			CancelSaintsExport = false
+			saintsStartButton.Active = false
+			saintsStartButton.Text = "Exporting..."
+			saintsCancelButton.Active = true
+			saintsProgressFill.Size = UDim2.new(0,0,1,0)
+			saintsStatus.Text = "Scanning client-visible hierarchy..."
+
+			task.spawn(function()
+				local ok, exportError = pcall(function()
+					local timestamp = os.date("%Y-%m-%d %H:%M:%S")
+					local report = {
+						"SAINTS AUTOFARM - EXPLORER TECHNICAL EXPORT",
+						"PlaceId: " .. tostring(game.PlaceId),
+						"Timestamp: " .. timestamp,
+						"Mode: read-only client-visible discovery",
+						"No RemoteEvents or RemoteFunctions were invoked.",
+						"No ProximityPrompts, ClickDetectors, TouchTransmitters, seats, or game interactions were triggered.",
+						"No game objects, attributes, values, or player states were modified.",
+						"Other players' private inventory and character data are excluded.",
+						"Module source is attempted only where native decompilation is available; modules are never required or executed.",
+						""
+					}
+					local stats = {Scanned=0,FurnitureModels=0,FurnitureParts=0,UseBlockObjects=0,ModulesFound=0,ModuleSources=0,ModuleUnavailable=0,LocalData=0,OwnedPets=0,OwnedStrollers=0,Failures=0}
+					local workspaceService = service.Workspace or workspace
+					local allOk, allInstances = pcall(game.GetDescendants,game)
+					if not allOk or type(allInstances) ~= "table" then
+						local scanError = tostring(allInstances)
+						allInstances = {}
+						table.insert(report,"UNAVAILABLE: game:GetDescendants() failed: " .. scanError)
+					else
+						stats.Scanned = #allInstances
+					end
+					local function updateSaintsProgress(ratio,message)
+						pcall(function()
+							saintsProgressFill.Size = UDim2.new(math.clamp(ratio or 0,0,1),0,1,0)
+							saintsStatus.Text = tostring(message)
+						end)
+					end
+					updateSaintsProgress(0.04,"Scanned " .. tostring(stats.Scanned) .. " visible instances")
+
+					local localPlayer = service.Players.LocalPlayer
+					local houseInteriors = workspaceService and saintsFindDescendant(workspaceService,"HouseInteriors") or nil
+					local furnitureRoot = houseInteriors and ((function() local directOk,direct=pcall(houseInteriors.FindFirstChild,houseInteriors,"furniture") if directOk and direct then return direct end return saintsFindDescendant(houseInteriors,"furniture") end)()) or nil
+
+					if SaintsOptions.IncludeFurniture then
+						if not houseInteriors then
+							table.insert(report,"House furniture: UNAVAILABLE - Workspace.HouseInteriors was not found in the client-visible hierarchy")
+						elseif not furnitureRoot then
+							table.insert(report,"House furniture: UNAVAILABLE - HouseInteriors.furniture was not found")
+						else
+							table.insert(report,"House furniture root: " .. saintsFullName(furnitureRoot))
+							local furnitureObjects = saintsCollectTree(furnitureRoot)
+							local furnitureModels = {}
+							local allFurnitureAttributes = {}
+							local useBlockManifest = {format="Saints UseBlocks v1",root=saintsFullName(furnitureRoot),furniture={}}
+							local furnitureIndex = {format="Saints Furniture v1",root=saintsFullName(furnitureRoot),models={}}
+							local knownFurniture = {
+								["f-9"]={name="BasicBed",use_id="generic_bed"},["f-22"]={name="BasicBed",use_id="generic_bed"},
+								["f-11"]={name="Toilet",use_id="generic_toilet"},["f-18"]={name="ModernShower",use_id="generic_shower"},
+								["f-23"]={name="ModernShower",use_id="generic_shower"},["f-27"]={name="CheapPetBathtub",use_id="pet_bathtub"},
+								["f-29"]={name="PetFoodBowl",use_id="generic_food_bowl"},["f-32"]={name="PetWaterBowl",use_id="generic_water_bowl"},
+								["f-2"]={name="CheapSofa",use_id="generic_seat"}
+							}
+							for _, obj in ipairs(furnitureObjects) do
+								local attrsOk, attrs = pcall(obj.GetAttributes,obj)
+								if attrsOk and type(attrs) == "table" and next(attrs) ~= nil then
+									local encoded = {}
+									for key,value in pairs(attrs) do encoded[tostring(key)] = saintsEncode(value,furnitureRoot) end
+									table.insert(allFurnitureAttributes,{path=saintsRelativePath(furnitureRoot,obj),fullName=saintsFullName(obj),className=obj.ClassName,attributes=encoded})
+								end
+								local modelOk, isModel = pcall(obj.IsA,obj,"Model")
+								if modelOk and isModel then table.insert(furnitureModels,obj) end
+							end
+							for modelIndex, model in ipairs(furnitureModels) do
+								if CancelSaintsExport then break end
+								local modelObjects = saintsCollectTree(model)
+								local unique = saintsGetAttribute(model,"furniture_unique")
+								local kind = saintsGetAttribute(model,"furniture_kind")
+								if unique == nil then unique = select(1,saintsReadNamedValue(model,"furniture_unique")) end
+								if kind == nil then kind = select(1,saintsReadNamedValue(model,"furniture_kind")) end
+								local parts, attachments, constraints, interactions, descendants = {},{},{},{},{}
+								local useRoots = {}
+								for _, obj in ipairs(modelObjects) do
+									local capturedObject = saintsCaptureObject(obj,model)
+									table.insert(descendants,capturedObject)
+									local partOk,isPart=pcall(obj.IsA,obj,"BasePart")
+									if partOk and isPart then table.insert(parts,capturedObject) end
+									local attachmentOk,isAttachment=pcall(obj.IsA,obj,"Attachment")
+									if attachmentOk and isAttachment then table.insert(attachments,capturedObject) end
+									local constraintOk,isConstraint=pcall(obj.IsA,obj,"Constraint")
+									if constraintOk and isConstraint then table.insert(constraints,capturedObject) end
+									local promptOk,isPrompt=pcall(obj.IsA,obj,"ProximityPrompt")
+									local clickOk,isClick=pcall(obj.IsA,obj,"ClickDetector")
+									local touchOk,isTouch=pcall(obj.IsA,obj,"TouchTransmitter")
+									local seatOk,isSeat=pcall(obj.IsA,obj,"Seat")
+									local vehicleOk,isVehicle=pcall(obj.IsA,obj,"VehicleSeat")
+									if (promptOk and isPrompt) or (clickOk and isClick) or (touchOk and isTouch) or (seatOk and isSeat) or (vehicleOk and isVehicle) then
+										table.insert(interactions,capturedObject)
+									end
+									if obj.Name:lower() == "useblocks" then table.insert(useRoots,obj) end
+								end
+								local modelUseBlocks = {}
+								local modelUseId
+								for _, useRoot in ipairs(useRoots) do
+									local useObjects = saintsCollectTree(useRoot)
+									local useEntry = {path=saintsRelativePath(model,useRoot),fullName=saintsFullName(useRoot),objects={}}
+									for _, useObject in ipairs(useObjects) do
+										stats.UseBlockObjects += 1
+										local objectEntry = saintsCaptureObject(useObject,model)
+										local lowerName = tostring(useObject.Name):lower()
+										if lowerName == "configuration" then
+											local useId, useIdObject = saintsReadNamedValue(useObject,"use_id")
+											if useId == nil then useId = saintsGetAttribute(useObject,"use_id") end
+											if useId ~= nil then modelUseId = tostring(useId) end
+											objectEntry.configurationUseId = useId ~= nil and saintsEncode(useId,model) or {type="unavailable",supported=false,value="UNAVAILABLE"}
+											if useIdObject then objectEntry.useIdObject = saintsCaptureObject(useIdObject,model) end
+										end
+										table.insert(useEntry.objects,objectEntry)
+									end
+									table.insert(modelUseBlocks,useEntry)
+								end
+								local known = unique ~= nil and knownFurniture[tostring(unique)] or nil
+								local referenceCheck = "NO_MATCHING_USER_REFERENCE"
+								if unique == nil then
+									referenceCheck = "UNAVAILABLE: furniture_unique not readable"
+								elseif known then
+									local nameMatch = model.Name == known.name
+									local useMatch = modelUseId == known.use_id
+									referenceCheck = (nameMatch and useMatch) and "MATCH" or ("MISMATCH: name=" .. tostring(nameMatch) .. ", use_id=" .. tostring(useMatch))
+								end
+								local detail = {
+									name=model.Name,className=model.ClassName,fullName=saintsFullName(model),path=saintsRelativePath(furnitureRoot,model),
+									furniture_kind=kind ~= nil and saintsEncode(kind,model) or {type="unavailable",supported=false,value="UNAVAILABLE"},
+									furniture_unique=unique ~= nil and saintsEncode(unique,model) or {type="unavailable",supported=false,value="UNAVAILABLE"},
+									observed_use_id=modelUseId or "UNAVAILABLE",userReferenceCheck=referenceCheck,
+									pivot=nil,boundingBox=nil,parts=parts,attachments=attachments,constraints=constraints,interactions=interactions,useBlocks=modelUseBlocks,descendants=descendants
+								}
+								local pivotOk,pivot=pcall(model.GetPivot,model)
+								if pivotOk then detail.pivot=saintsEncode(pivot,model) else detail.pivotError=tostring(pivot) end
+								local boundsOk,boundsCFrame,boundsSize=pcall(model.GetBoundingBox,model)
+								if boundsOk then detail.boundingBox={cframe=saintsEncode(boundsCFrame,model),size=saintsEncode(boundsSize,model)} else detail.boundingBoxError=tostring(boundsCFrame) end
+								stats.FurnitureModels += 1
+								stats.FurnitureParts += #parts
+								local detailName = saintsSafeSegment(model.Name) .. "_" .. saintsSafeSegment(unique or ("model_" .. modelIndex))
+								local detailPath = baseFolder .. "/HouseFurniture/Models/" .. detailName .. ".json"
+								local detailOk,detailSaved = saintsJson(detailPath,detail)
+								if not detailOk then stats.Failures += 1 table.insert(report,"FURNITURE DETAIL FAILED: " .. tostring(detailSaved)) end
+								table.insert(furnitureIndex.models,{name=model.Name,className=model.ClassName,fullName=saintsFullName(model),path=detail.path,furniture_kind=detail.furniture_kind,furniture_unique=detail.furniture_unique,observed_use_id=modelUseId or "UNAVAILABLE",userReferenceCheck=referenceCheck,detailFile=detailPath})
+								table.insert(useBlockManifest.furniture,{name=model.Name,fullName=saintsFullName(model),furniture_unique=unique or "UNAVAILABLE",use_id=modelUseId or "UNAVAILABLE",useBlocks=modelUseBlocks})
+								if known then table.insert(report,"REFERENCE CHECK " .. tostring(unique) .. " | " .. model.Name .. " | observed use_id=" .. tostring(modelUseId or "UNAVAILABLE") .. " | " .. referenceCheck) end
+								if modelIndex % 5 == 0 then updateSaintsProgress(0.08 + 0.12*(modelIndex/math.max(#furnitureModels,1)),"Furniture: " .. tostring(modelIndex) .. "/" .. tostring(#furnitureModels)) task.wait() end
+							end
+							local indexOk,indexPath=saintsJson(baseFolder .. "/HouseFurniture/furniture_index.json",furnitureIndex)
+							if not indexOk then stats.Failures += 1 table.insert(report,"FURNITURE INDEX FAILED: " .. tostring(indexPath)) end
+							local attrsOk,attrsPath=saintsJson(baseFolder .. "/FurnitureAttributes/attributes.json",{format="Saints Furniture Attributes v1",root=saintsFullName(furnitureRoot),instances=allFurnitureAttributes})
+							if not attrsOk then stats.Failures += 1 table.insert(report,"FURNITURE ATTRIBUTES FAILED: " .. tostring(attrsPath)) end
+							local useOk,usePath=saintsJson(baseFolder .. "/FurnitureConfigurations/configurations.json",useBlockManifest)
+							if not useOk then stats.Failures += 1 table.insert(report,"USEBLOCK CONFIGURATIONS FAILED: " .. tostring(usePath)) end
+							local useFolderOk,useFolderPath=saintsJson(baseFolder .. "/UseBlocks/useblocks.json",useBlockManifest)
+							if not useFolderOk then stats.Failures += 1 table.insert(report,"USEBLOCK EXPORT FAILED: " .. tostring(useFolderPath)) end
+							local allFurnitureOk,allFurniturePath=saintsJson(baseFolder .. "/HouseFurniture/all_furniture_instances.json",{root=saintsFullName(furnitureRoot),instances=(function() local list={} for _,obj in ipairs(furnitureObjects) do table.insert(list,saintsCaptureObject(obj,furnitureRoot)) end return list end)()})
+							if not allFurnitureOk then stats.Failures += 1 table.insert(report,"FURNITURE INSTANCE INVENTORY FAILED: " .. tostring(allFurniturePath)) end
+							if SaintsOptions.SaveInstanceFiles then saintsWriteTree(furnitureRoot,baseFolder .. "/HouseFurniture/FurnitureRoot",report) end
+							if #furnitureModels == 0 then table.insert(report,"UNAVAILABLE: no Model instances were found below HouseInteriors.furniture") end
+						end
+					end
+
+					local moduleRecords = {}
+					local moduleSourcesByCategory = {Ailments={},Inventory={},Strollers={},PetStates={},FurnitureConfigurations={},InteriorTransitions={}}
+					if SaintsOptions.IncludeModules then
+						local expectedModules = {"Fsys","ClientData","AilmentsClient","AilmentsDB","FurnitureDB","InventoryDB","FurnitureNavigationAction","NavigationHelper","FurnitureModelTracker","PetActions","EquippedPets","CharWrapperClient","InteriorsM","RouterClient","RateMovement","Travel","Location"}
+						local exactSet = {}
+						for _, name in ipairs(expectedModules) do exactSet[name:lower()] = name end
+						local patterns = {"stroller","ride","walk","leash","furniture","navigation","interior","ailment","inventory","petaction","equippedpet","charwrapper","ratemovement","routerclient","travel","location","house","transition","baby","holding","parentwalkingpet","petonleash"}
+						local foundExact = {}
+						local function categoryFor(name)
+							local lower = name:lower()
+							if lower:find("ailment",1,true) then return "Ailments" end
+							if lower:find("inventory",1,true) then return "Inventory" end
+							if lower:find("stroller",1,true) or lower:find("ride",1,true) or lower:find("walk",1,true) or lower:find("leash",1,true) then return "Strollers" end
+							if lower:find("furniture",1,true) then return "FurnitureConfigurations" end
+							if lower:find("interior",1,true) or lower:find("navigation",1,true) or lower:find("router",1,true) or lower:find("ratemovement",1,true) or lower:find("travel",1,true) or lower:find("location",1,true) or lower:find("house",1,true) or lower:find("transition",1,true) then return "InteriorTransitions" end
+							if lower:find("pet",1,true) or lower:find("clientdata",1,true) or lower:find("charwrapper",1,true) then return "PetStates" end
+							return nil
+						end
+						for scanIndex, obj in ipairs(allInstances) do
+							if CancelSaintsExport then break end
+							local moduleOk,isModule=pcall(obj.IsA,obj,"ModuleScript")
+							if moduleOk and isModule then
+								local lower=tostring(obj.Name):lower()
+								local matched=exactSet[lower] ~= nil
+								if not matched then for _,pattern in ipairs(patterns) do if lower:find(pattern,1,true) then matched=true break end end end
+								if matched then
+									local expectedName=exactSet[lower]
+									if expectedName then foundExact[lower]=true end
+									local record={name=obj.Name,className=obj.ClassName,fullName=saintsFullName(obj),path=saintsRelativePath(game,obj),status="UNAVAILABLE",sourceFile="UNAVAILABLE"}
+									local sourceOk,sourceOrError=false,"source extraction disabled"
+									if SaintsOptions.IncludeSourceWhenAvailable and type(env.decompile)=="function" then
+										local viable=true
+										if env.isViableDecompileScript then local viableOk,viableValue=pcall(env.isViableDecompileScript,obj); viable=viableOk and viableValue==true end
+										if viable then sourceOk,sourceOrError=pcall(env.decompile,obj) else sourceOrError="native decompiler marked this ModuleScript unavailable" end
+									else
+										sourceOrError="native decompiler unavailable or source export disabled"
+									end
+									if sourceOk and type(sourceOrError)=="string" and sourceOrError~="" then
+										record.status="SOURCE_EXPORTED"
+										local relative=saintsRelativePath(game,obj)
+										local sourcePath=baseFolder .. "/Modules/" .. relative .. ".lua"
+										local sourceWriteOk,sourceSaved=saintsWrite(sourcePath,sourceOrError)
+										if sourceWriteOk then
+											record.sourceFile=sourceSaved
+											stats.ModuleSources += 1
+											local analysis=saintsModuleAnalysis(sourceOrError)
+											record.analysis=analysis
+											local analysisPath=baseFolder .. "/Modules/" .. relative .. ".analysis.json"
+											local analysisOk,analysisSaved=saintsJson(analysisPath,analysis)
+											if not analysisOk then table.insert(report,"MODULE ANALYSIS WRITE FAILED: " .. tostring(analysisSaved)) end
+											local category=categoryFor(obj.Name)
+											if category then
+												table.insert(moduleSourcesByCategory[category],record)
+												local categoryWriteOk,categoryPath=saintsWrite(baseFolder .. "/" .. category .. "/" .. saintsSafeSegment(obj.Name) .. "_" .. tostring(#moduleSourcesByCategory[category]) .. ".lua",sourceOrError)
+												record.categorySourceFile=categoryWriteOk and categoryPath or "UNAVAILABLE: " .. tostring(categoryPath)
+											end
+										else
+											record.status="UNAVAILABLE: source file write failed"
+											record.error=tostring(sourceSaved)
+										end
+									else
+										record.status="UNAVAILABLE: decompilation failed or returned no source"
+										record.error=tostring(sourceOrError)
+										stats.ModuleUnavailable += 1
+									end
+									table.insert(moduleRecords,record)
+									stats.ModulesFound += 1
+									if scanIndex % 200 == 0 then updateSaintsProgress(0.15 + 0.25*(scanIndex/math.max(#allInstances,1)),"Module discovery: " .. tostring(scanIndex) .. "/" .. tostring(#allInstances)) task.wait() end
+								end
+							end
+						end
+						for _, name in ipairs(expectedModules) do
+							if not foundExact[name:lower()] then table.insert(moduleRecords,{name=name,status="UNAVAILABLE: module name not found in client-visible hierarchy",sourceFile="UNAVAILABLE"}) end
+						end
+						local moduleIndexOk,moduleIndexPath=saintsJson(baseFolder .. "/Modules/module_index.json",{format="Saints Module Discovery v1",note="No ModuleScript was required or executed. Source and API analysis are only available where the client exposes a decompilable ModuleScript.",modules=moduleRecords})
+						if not moduleIndexOk then stats.Failures += 1 table.insert(report,"MODULE INDEX FAILED: " .. tostring(moduleIndexPath)) end
+						for category, records in pairs(moduleSourcesByCategory) do
+							local categoryOk,categoryPath=saintsJson(baseFolder .. "/" .. category .. "/module_index.json",{category=category,modules=records})
+							if not categoryOk then stats.Failures += 1 table.insert(report,"MODULE CATEGORY INDEX FAILED: " .. category .. " | " .. tostring(categoryPath)) end
+						end
+						for _, record in ipairs(moduleRecords) do
+							if record.status and record.status:find("UNAVAILABLE",1,true) then table.insert(report,"MODULE UNAVAILABLE: " .. tostring(record.name) .. " | " .. tostring(record.fullName or record.status) .. " | " .. tostring(record.error or record.status)) end
+						end
+					end
+
+					if SaintsOptions.IncludeLocalPlayerData then
+						if localPlayer then
+							local localData=saintsCaptureLocalData(localPlayer,localPlayer)
+							stats.LocalData=#localData
+							if #localData == 0 then table.insert(report,"UNAVAILABLE: no inventory/equipment/ailment/pet data objects were found under the local Player instance") end
+							local inventoryOk,inventoryPath=saintsJson(baseFolder .. "/Inventory/local_player_inventory_and_equipment.json",{localPlayer=localPlayer.Name,instances=localData,note="LocalPlayer descendants only; other players are excluded."})
+							if not inventoryOk then stats.Failures += 1 table.insert(report,"LOCAL INVENTORY DATA FAILED: " .. tostring(inventoryPath)) end
+							local ailmentsOk,ailmentsPath=saintsJson(baseFolder .. "/Ailments/local_player_ailment_data.json",{localPlayer=localPlayer.Name,instances=(function() local list={} for _,entry in ipairs(localData) do local lower=(entry.name .. " " .. entry.fullName):lower() if lower:find("ailment",1,true) or lower:find("need",1,true) then table.insert(list,entry) end end return list end)()})
+							if not ailmentsOk then stats.Failures += 1 table.insert(report,"LOCAL AILMENT DATA FAILED: " .. tostring(ailmentsPath)) end
+						else
+							table.insert(report,"UNAVAILABLE: Players.LocalPlayer is nil; local inventory and ailments were not captured")
+						end
+					end
+
+					if SaintsOptions.IncludeOwnedPetsAndStrollers then
+						local ownedPets=saintsGetOwnedModels(allInstances,"pet")
+						local ownedStrollers=saintsGetOwnedModels(allInstances,"stroller")
+						local petEntries,strollerEntries={},{}
+						for _,model in ipairs(ownedPets) do
+							local tree={} for _,obj in ipairs(saintsCollectTree(model)) do table.insert(tree,saintsCaptureObject(obj,model)) end
+							table.insert(petEntries,{root=saintsFullName(model),instances=tree})
+						end
+						for _,model in ipairs(ownedStrollers) do
+							local tree={} for _,obj in ipairs(saintsCollectTree(model)) do table.insert(tree,saintsCaptureObject(obj,model)) end
+							table.insert(strollerEntries,{root=saintsFullName(model),instances=tree})
+						end
+						stats.OwnedPets=#ownedPets
+						stats.OwnedStrollers=#ownedStrollers
+						local petsOk,petsPath=saintsJson(baseFolder .. "/PetStates/locally_owned_pets.json",{localPlayer=localPlayer and localPlayer.Name or "UNAVAILABLE",pets=petEntries})
+						if not petsOk then stats.Failures += 1 table.insert(report,"PET STATE EXPORT FAILED: " .. tostring(petsPath)) end
+						local strollersOk,strollersPath=saintsJson(baseFolder .. "/Strollers/locally_owned_strollers.json",{localPlayer=localPlayer and localPlayer.Name or "UNAVAILABLE",strollers=strollerEntries})
+						if not strollersOk then stats.Failures += 1 table.insert(report,"STROLLER EXPORT FAILED: " .. tostring(strollersPath)) end
+						if #ownedPets==0 then table.insert(report,"UNAVAILABLE: no locally-owned pet model identified; no other players' pets were included") end
+						if #ownedStrollers==0 then table.insert(report,"UNAVAILABLE: no locally-owned stroller model identified; no other players' strollers were included") end
+					end
+
+					if localPlayer and localPlayer.Character then
+						local character=localPlayer.Character
+						local characterEntries={}
+						for _,obj in ipairs(saintsCollectTree(character)) do table.insert(characterEntries,saintsCaptureObject(obj,character)) end
+						local characterOk,characterPath=saintsJson(baseFolder .. "/CharacterStates/local_character.json",{localPlayer=localPlayer.Name,character=saintsFullName(character),instances=characterEntries})
+						if not characterOk then stats.Failures += 1 table.insert(report,"CHARACTER STATE EXPORT FAILED: " .. tostring(characterPath)) end
+					else
+						table.insert(report,"UNAVAILABLE: local character is not currently available")
+					end
+
+					if SaintsOptions.IncludeHouseInteriors then
+						local localInteriors={}
+						if houseInteriors then
+							for _,obj in ipairs(allInstances) do
+								local isUnder=false
+							local underOk,underValue=pcall(obj.IsDescendantOf,obj,houseInteriors)
+								isUnder=underOk and underValue==true
+								if isUnder then
+									local ownerId=saintsGetAttribute(obj,"OwnerUserId") or saintsGetAttribute(obj,"owner_user_id") or select(1,saintsReadNamedValue(obj,"OwnerUserId")) or select(1,saintsReadNamedValue(obj,"owner_user_id"))
+									local ownerName=saintsGetAttribute(obj,"Owner") or saintsGetAttribute(obj,"OwnerName") or select(1,saintsReadNamedValue(obj,"Owner")) or select(1,saintsReadNamedValue(obj,"OwnerName"))
+									if localPlayer and ((ownerId~=nil and tostring(ownerId)==tostring(localPlayer.UserId)) or (ownerName~=nil and tostring(ownerName)==localPlayer.Name)) then
+										local classOk,isContainer=pcall(obj.IsA,obj,"Model")
+										if classOk and isContainer then
+											local tree={} for _,child in ipairs(saintsCollectTree(obj)) do table.insert(tree,saintsCaptureObject(child,obj)) end
+											 table.insert(localInteriors,{root=saintsFullName(obj),instances=tree})
+										end
+									end
+								end
+							end
+						end
+						local hrp=localPlayer and localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
+						local currentPosition=hrp and saintsCaptureObject(hrp,localPlayer.Character) or "UNAVAILABLE: local HumanoidRootPart not found"
+						local interiorOk,interiorPath=saintsJson(baseFolder .. "/InteriorTransitions/local_interior_state.json",{houseInteriorsPath=houseInteriors and saintsFullName(houseInteriors) or "UNAVAILABLE",furniturePath=furnitureRoot and saintsFullName(furnitureRoot) or "UNAVAILABLE",localOwnedInteriors=localInteriors,currentCharacterRoot=currentPosition,note="Only local-owner markers are used to identify a house interior. Other players' interiors are excluded."})
+						if not interiorOk then stats.Failures += 1 table.insert(report,"INTERIOR STATE EXPORT FAILED: " .. tostring(interiorPath)) end
+						if not houseInteriors then table.insert(report,"UNAVAILABLE: Workspace.HouseInteriors not found") end
+						if #localInteriors==0 then table.insert(report,"UNAVAILABLE: no local-owned interior could be identified from readable owner markers") end
+					end
+
+					if SaintsOptions.SnapshotAtStart then
+						saintsCaptureSnapshot(baseFolder,"ExportStart",report)
+					end
+
+					if CancelSaintsExport then table.insert(report,"STATUS: CANCELLED") else table.insert(report,"STATUS: COMPLETE") end
+					table.insert(report,"")
+					table.insert(report,"Instances scanned: " .. tostring(stats.Scanned))
+					table.insert(report,"Furniture models: " .. tostring(stats.FurnitureModels))
+					table.insert(report,"Furniture BaseParts: " .. tostring(stats.FurnitureParts))
+					table.insert(report,"UseBlocks objects: " .. tostring(stats.UseBlockObjects))
+					table.insert(report,"Related modules found: " .. tostring(stats.ModulesFound))
+					table.insert(report,"Module sources exported: " .. tostring(stats.ModuleSources))
+					table.insert(report,"Module sources unavailable: " .. tostring(stats.ModuleUnavailable))
+					table.insert(report,"Local player data records: " .. tostring(stats.LocalData))
+					table.insert(report,"Locally owned pets: " .. tostring(stats.OwnedPets))
+					table.insert(report,"Locally owned strollers: " .. tostring(stats.OwnedStrollers))
+					table.insert(report,"Write failures: " .. tostring(stats.Failures))
+					table.insert(report,"ZIP archive: creating an uncompressed ZIP if the executor exposes the required filesystem APIs.")
+					local reportOk,reportPath=saintsWrite(baseFolder .. "/ExportReport.txt",table.concat(report,"\n"))
+					if not reportOk then error("Could not write ExportReport.txt: " .. tostring(reportPath)) end
+					local zipOk,zipPath=saintsCreateZip(baseFolder)
+					if zipOk then
+						table.insert(report,"ZIP archive created (Store method, no compression): " .. tostring(zipPath))
+					else
+						table.insert(report,"ZIP archive: UNAVAILABLE - " .. tostring(zipPath))
+					end
+					local reportUpdateOk,reportUpdateError=pcall(env.writefile,reportPath,table.concat(report,"\n"))
+					if not reportUpdateOk then table.insert(report,"REPORT UPDATE FAILED: " .. tostring(reportUpdateError)) end
+					if zipOk then
+						local finalZipOk,finalZipError=saintsCreateZip(baseFolder,zipPath)
+						if not finalZipOk then
+							table.insert(report,"ZIP FINALIZATION WARNING: " .. tostring(finalZipError))
+							pcall(env.writefile,reportPath,table.concat(report,"\n"))
+						end
+					end
+					updateSaintsProgress(1,"Technical export complete. Report: " .. reportPath)
+					env.notify("Saints Technical Export","Completed. " .. tostring(stats.FurnitureModels) .. " furniture models, " .. tostring(stats.ModulesFound) .. " modules, " .. tostring(stats.Failures) .. " write failures. Folder: " .. baseFolder,12)
+				end)
+				SaintsExporting=false
+				CancelSaintsExport=false
+				saintsStartButton.Active=true
+				saintsStartButton.Text="Start Technical Export"
+				saintsCancelButton.Active=false
+				if not ok then
+					saintsStatus.Text="Export error: " .. tostring(exportError):sub(1,220)
+					env.notify("Saints Technical Export - Error",tostring(exportError):sub(1,350),12)
+					warn("Saints technical export failed: " .. tostring(exportError))
+				end
+			end)
+		end
+
+		local function saintsManualSnapshot()
+			if not env.writefile or not env.makefolder or not env.ensurefolder then
+				env.notify("Saints Runtime Snapshot","Executor filesystem functions are unavailable",8)
+				return
+			end
+			local baseFolder, pathError = saintsBaseFolder()
+			if not baseFolder then env.notify("Saints Runtime Snapshot",tostring(pathError),8) return end
+			local ok, err = saintsEnsureFolder(baseFolder .. "/RuntimeTests")
+			if not ok then env.notify("Saints Runtime Snapshot",tostring(err),8) return end
+			local label=saintsSnapshotBox.Text
+			if label=="" then label="Manual_Snapshot" end
+			saintsSnapshotButton.Active=false
+			saintsStatus.Text="Capturing read-only snapshot: " .. tostring(label)
+			task.spawn(function()
+				local report={"Manual read-only snapshot captured at " .. os.date("%Y-%m-%d %H:%M:%S")}
+				local callOk, saved, path=pcall(saintsCaptureSnapshot,baseFolder,label,report)
+				saintsSnapshotButton.Active=true
+				if callOk and saved then
+					saintsStatus.Text="Snapshot saved: " .. tostring(path)
+					env.notify("Saints Runtime Snapshot","Saved " .. tostring(path),8)
+				else
+					local message = callOk and path or saved
+					saintsStatus.Text="Snapshot failed: " .. tostring(message)
+					env.notify("Saints Runtime Snapshot - Error",tostring(message),9)
+				end
+			end)
+		end
+
+		saintsStartButton.MouseButton1Click:Connect(saintsStartExport)
+		saintsSnapshotButton.MouseButton1Click:Connect(saintsManualSnapshot)
+		saintsCancelButton.MouseButton1Click:Connect(function()
+			if SaintsExporting then
+				CancelSaintsExport=true
+				saintsStatus.Text="Cancellation requested. Current read operation will finish safely."
+			end
+		end)
+
 		refreshSelectionLabel()
 
 	end
@@ -20744,7 +21923,7 @@ Main = (function()
 	Main.Elevated = false
 	Main.AllowDraggableOnMobile = true
 	Main.MissingEnv = {}
-	Main.Version = "4.6 Custom - All Instance Types + Full Inventory"
+	Main.Version = "4.7 Custom - Saints Technical Explorer"
 	Main.Mouse = plr:GetMouse()
 	Main.AppControls = {}
 	Main.Apps = Apps

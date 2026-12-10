@@ -1,6 +1,6 @@
 --[[
 	Dex++
-	Version 4.8 Custom - Saints AutoFarm Technical Explorer (Enum serialization fix)
+	Version 4.9 Custom - Saints AutoFarm Technical Explorer (Core services excluded)
 	
 	Developed by Chillz
 	
@@ -12,6 +12,90 @@ local nodes = {}
 
 local oldgame = game
 local game = workspace.Parent
+
+-- Export safety: CoreGui and CorePackages are intentionally excluded from
+-- every recursive export. Their trees are large, irrelevant to game assets,
+-- and can freeze/crash client-side exporters when fully enumerated.
+local CORE_EXPORT_EXCLUDED_NAMES = {
+	CoreGui = true,
+	CorePackages = true,
+	CorePackage = true,
+}
+local CORE_EXPORT_EXCLUDED_ROOTS = {}
+for _, serviceName in ipairs({"CoreGui", "CorePackages"}) do
+	local serviceOk, serviceRoot = pcall(function()
+		return game:GetService(serviceName)
+	end)
+	if serviceOk and typeof(serviceRoot) == "Instance" then
+		CORE_EXPORT_EXCLUDED_ROOTS[serviceRoot] = true
+	end
+end
+local CORE_EXPORT_EXCLUDED_CACHE = setmetatable({}, {__mode = "k"})
+
+local function isCoreExportExcluded(instance)
+	if typeof(instance) ~= "Instance" or instance == game then return false end
+	if CORE_EXPORT_EXCLUDED_ROOTS[instance] or CORE_EXPORT_EXCLUDED_CACHE[instance] then return true end
+
+	local chain = {}
+	local current = instance
+	local excluded = false
+	while current and current ~= game do
+		if CORE_EXPORT_EXCLUDED_ROOTS[current] or CORE_EXPORT_EXCLUDED_CACHE[current] then
+			excluded = true
+			break
+		end
+		local parentOk, parent = pcall(function() return current.Parent end)
+		if not parentOk then break end
+		if parent == game then
+			local nameOk, name = pcall(function() return current.Name end)
+			if nameOk and CORE_EXPORT_EXCLUDED_NAMES[name] then
+				excluded = true
+				table.insert(chain, current)
+			end
+			break
+		end
+		table.insert(chain, current)
+		current = parent
+	end
+
+	if excluded then
+		for _, item in ipairs(chain) do CORE_EXPORT_EXCLUDED_CACHE[item] = true end
+	end
+	return excluded
+end
+
+-- Iterative, pruned traversal. Excluded services are skipped before their
+-- children are enumerated, rather than collecting a huge tree and filtering it later.
+local function collectExportDescendants(root)
+	local result = {}
+	if typeof(root) ~= "Instance" or isCoreExportExcluded(root) then return result end
+
+	local stack = {}
+	local firstOk, firstChildren = pcall(root.GetChildren, root)
+	if firstOk and type(firstChildren) == "table" then
+		for index = #firstChildren, 1, -1 do
+			stack[#stack + 1] = firstChildren[index]
+		end
+	end
+
+	local processed = 0
+	while #stack > 0 do
+		local obj = stack[#stack]
+		stack[#stack] = nil
+		if typeof(obj) == "Instance" and not isCoreExportExcluded(obj) then
+			result[#result + 1] = obj
+			local childrenOk, children = pcall(obj.GetChildren, obj)
+			if childrenOk and type(children) == "table" then
+				for index = #children, 1, -1 do
+					stack[#stack + 1] = children[index]
+				end
+			end
+		end
+		processed += 1
+		if processed % 500 == 0 then task.wait() end
+	end
+	return result
+end
 
 cloneref = cloneref or function(ref)
 	if not getreg then return ref end
@@ -13773,7 +13857,7 @@ local function main()
 				return ok and result == true
 			end
 			local function addRoot(obj)
-				if typeof(obj) ~= "Instance" then return end
+				if typeof(obj) ~= "Instance" or isCoreExportExcluded(obj) then return end
 				for _, existing in ipairs(targets) do
 					if obj == existing or isWithin(obj, existing) then return end
 				end
@@ -14167,9 +14251,13 @@ local function main()
 				local preparedRoots = {}
 				local totalObjects = 0
 				for _, root in ipairs(targets) do
+					if isCoreExportExcluded(root) then
+						table.insert(report,"SKIPPED EXCLUDED CORE SERVICE: " .. fullInstanceName(root))
+						continue
+					end
 					local objects = {root}
 					if options.AllDescendants then
-						local descendantsOk, descendants = pcall(root.GetDescendants,root)
+						local descendantsOk, descendants = pcall(collectExportDescendants,root)
 						if descendantsOk and type(descendants) == "table" then
 							for _, descendant in ipairs(descendants) do table.insert(objects,descendant) end
 						else
@@ -14917,9 +15005,14 @@ local function main()
 			elseif valueType == "EnumItem" then
 				result.value = {enumType=tostring(value.EnumType):gsub("^Enum%.",""),name=value.Name,numericValue=value.Value}
 			elseif valueType == "Instance" then
-				local inside = false
-				if root then local ok, valueInside = pcall(value.IsDescendantOf,value,root); inside = ok and valueInside == true end
-				result.value = {name=tostring(value.Name),className=tostring(value.ClassName),fullName=saintsFullName(value),relativePath=inside and saintsRelativePath(root,value) or nil}
+				if isCoreExportExcluded(value) then
+					result.supported = false
+					result.value = "EXCLUDED_CORE_SERVICE_REFERENCE"
+				else
+					local inside = false
+					if root then local ok, valueInside = pcall(value.IsDescendantOf,value,root); inside = ok and valueInside == true end
+					result.value = {name=tostring(value.Name),className=tostring(value.ClassName),fullName=saintsFullName(value),relativePath=inside and saintsRelativePath(root,value) or nil}
+				end
 			elseif valueType == "Ray" then
 				result.value = {origin={x=value.Origin.X,y=value.Origin.Y,z=value.Origin.Z},direction={x=value.Direction.X,y=value.Direction.Y,z=value.Direction.Z}}
 			elseif valueType == "Axes" then
@@ -14961,9 +15054,9 @@ local function main()
 
 		local function saintsCollectTree(root)
 			local objects = {}
-			if typeof(root) ~= "Instance" then return objects end
+			if typeof(root) ~= "Instance" or isCoreExportExcluded(root) then return objects end
 			table.insert(objects,root)
-			local ok, descendants = pcall(root.GetDescendants,root)
+			local ok, descendants = pcall(collectExportDescendants,root)
 			if ok and type(descendants) == "table" then
 				for _, obj in ipairs(descendants) do table.insert(objects,obj) end
 			end
@@ -15042,11 +15135,11 @@ local function main()
 		end
 
 		local function saintsFindDescendant(root, wantedName)
-			if not root then return nil end
+			if not root or isCoreExportExcluded(root) then return nil end
 			local wanted = tostring(wantedName):lower()
 			local rootOk, rootName = pcall(function() return root.Name:lower() end)
 			if rootOk and rootName == wanted then return root end
-			local ok, descendants = pcall(root.GetDescendants,root)
+			local ok, descendants = pcall(collectExportDescendants,root)
 			if ok then
 				for _, obj in ipairs(descendants) do
 					local nameOk, name = pcall(function() return obj.Name:lower() end)
@@ -15090,7 +15183,8 @@ local function main()
 			local ok, result, savedPath = pcall(env.saveinstance,root,path,{
 				Decompile=false,SaveBytecode=false,IgnoreNotArchivable=false,SaveNotCreatable=true,
 				IgnoreDefaultProperties=false,SavePlayerCharacters=false,IsolatePlayers=false,
-				IsolateLocalPlayer=false,IsolateStarterPlayer=false,ShowStatus=false
+				IsolateLocalPlayer=false,IsolateStarterPlayer=false,ShowStatus=false,
+				IgnoreList={"CoreGui","CorePackages","CorePackage"}
 			})
 			if ok and result == true then
 				table.insert(report,"RBXMX OK: " .. tostring(savedPath or path))
@@ -15116,7 +15210,7 @@ local function main()
 						end
 					end
 				end
-				local childrenOk, children = pcall(obj.GetDescendants,obj)
+				local childrenOk, children = pcall(collectExportDescendants,obj)
 				if childrenOk then
 					for _, child in ipairs(children) do
 						local childName = tostring(child.Name):lower()
@@ -15154,6 +15248,7 @@ local function main()
 				timestamp = os.date("%Y-%m-%d %H:%M:%S"),
 				label = tostring(label or "Snapshot"),
 				readOnly = true,
+				excludedServices = {"CoreGui", "CorePackages", "CorePackage"},
 				noRemoteCalls = true,
 				noInteractionsTriggered = true,
 				otherPlayersPrivateDataExcluded = true
@@ -15170,7 +15265,7 @@ local function main()
 			else
 				snapshot.localPlayer = "UNAVAILABLE: LocalPlayer is nil"
 			end
-			local allOk, allInstances = pcall(game.GetDescendants,game)
+			local allOk, allInstances = pcall(collectExportDescendants,game)
 			allInstances = allOk and allInstances or {}
 			local ownedPets = saintsGetOwnedModels(allInstances,"pet")
 			local ownedStrollers = saintsGetOwnedModels(allInstances,"stroller")
@@ -15258,7 +15353,7 @@ local function main()
 			for _, obj in ipairs(objects) do
 				if relevant(obj.Name) then
 					included[obj] = true
-					local descendantsOk, descendants = pcall(obj.GetDescendants,obj)
+					local descendantsOk, descendants = pcall(collectExportDescendants,obj)
 					if descendantsOk then for _, descendant in ipairs(descendants) do included[descendant] = true end end
 				end
 			end
@@ -15405,6 +15500,7 @@ local function main()
 						"PlaceId: " .. tostring(game.PlaceId),
 						"Timestamp: " .. timestamp,
 						"Mode: read-only client-visible discovery",
+						"Excluded from every export scan: CoreGui, CorePackages, CorePackage. Their descendants are skipped before traversal.",
 						"No RemoteEvents or RemoteFunctions were invoked.",
 						"No ProximityPrompts, ClickDetectors, TouchTransmitters, seats, or game interactions were triggered.",
 						"No game objects, attributes, values, or player states were modified.",
@@ -15414,11 +15510,11 @@ local function main()
 					}
 					local stats = {Scanned=0,FurnitureModels=0,FurnitureParts=0,UseBlockObjects=0,ModulesFound=0,ModuleSources=0,ModuleUnavailable=0,LocalData=0,OwnedPets=0,OwnedStrollers=0,Failures=0}
 					local workspaceService = service.Workspace or workspace
-					local allOk, allInstances = pcall(game.GetDescendants,game)
+					local allOk, allInstances = pcall(collectExportDescendants,game)
 					if not allOk or type(allInstances) ~= "table" then
 						local scanError = tostring(allInstances)
 						allInstances = {}
-						table.insert(report,"UNAVAILABLE: game:GetDescendants() failed: " .. scanError)
+						table.insert(report,"UNAVAILABLE: filtered hierarchy traversal failed: " .. scanError)
 					else
 						stats.Scanned = #allInstances
 					end
@@ -21923,7 +22019,7 @@ Main = (function()
 	Main.Elevated = false
 	Main.AllowDraggableOnMobile = true
 	Main.MissingEnv = {}
-	Main.Version = "4.8 Custom - Saints Technical Explorer"
+	Main.Version = "4.9 Custom - Saints Technical Explorer (No CoreGui/CorePackages)"
 	Main.Mouse = plr:GetMouse()
 	Main.AppControls = {}
 	Main.Apps = Apps
@@ -22461,7 +22557,7 @@ Main = (function()
 						if searchRoot:IsA("LuaSourceContainer") and nameMap[searchRoot.Name] then
 							table.insert(ignore, searchRoot)
 						end
-						for _, descendant in ipairs(searchRoot:GetDescendants()) do
+						for _, descendant in ipairs(collectExportDescendants(searchRoot)) do
 							if descendant:IsA("LuaSourceContainer") and nameMap[descendant.Name] then
 								table.insert(ignore, descendant)
 							end
@@ -22487,16 +22583,25 @@ Main = (function()
 					error("Save target must be an Instance or a list of Instances", 0)
 				end
 				if isCollection then
-					if #object == 0 then error("No Instances were selected", 0) end
+					local filteredObjects = {}
 					for _, item in ipairs(object) do
 						if typeof(item) ~= "Instance" then
 							error("The selection contains a value that is not an Instance", 0)
 						end
+						if not isCoreExportExcluded(item) then table.insert(filteredObjects, item) end
 					end
+					object = filteredObjects
+					if #object == 0 then error("CoreGui and CorePackages are excluded from export; no eligible Instances remain", 0) end
+				elseif isCoreExportExcluded(object) then
+					error("CoreGui and CorePackages are excluded from export", 0)
 				end
 
 				local isModel = object ~= game
 				local finalOptions = copyOptions(options)
+				finalOptions.IgnoreList = type(finalOptions.IgnoreList) == "table" and finalOptions.IgnoreList or {}
+				finalOptions.IgnoreList.CoreGui = true
+				finalOptions.IgnoreList.CorePackages = true
+				finalOptions.IgnoreList.CorePackage = true
 				finalOptions.SafeMode = false
 				finalOptions.KillAllScripts = false
 				finalOptions.BoostFPS = false

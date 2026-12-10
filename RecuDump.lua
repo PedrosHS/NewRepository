@@ -1,6 +1,6 @@
 --[[
 	Dex++
-	Version 4.7 Custom - Saints AutoFarm Technical Explorer
+	Version 4.8 Custom - Saints AutoFarm Technical Explorer (Enum serialization fix)
 	
 	Developed by Chillz
 	
@@ -14096,7 +14096,7 @@ local function main()
 						end
 						encoded.value = keypoints
 					elseif valueType == "EnumItem" then
-						encoded.value = {enumType = value.EnumType.Name, name = value.Name, numericValue = value.Value}
+						encoded.value = {enumType = tostring(value.EnumType):gsub("^Enum%.", ""), name = value.Name, numericValue = value.Value}
 					elseif valueType == "Instance" then
 						local pathOk, fullName = pcall(value.GetFullName, value)
 						local insideOk, insideRoot = pcall(value.IsDescendantOf, value, root)
@@ -14915,7 +14915,7 @@ local function main()
 				result.value = {}
 				for _, point in ipairs(value.Keypoints) do table.insert(result.value,{time=point.Time,color={r=point.Value.R,g=point.Value.G,b=point.Value.B}}) end
 			elseif valueType == "EnumItem" then
-				result.value = {enumType=value.EnumType.Name,name=value.Name,numericValue=value.Value}
+				result.value = {enumType=tostring(value.EnumType):gsub("^Enum%.",""),name=value.Name,numericValue=value.Value}
 			elseif valueType == "Instance" then
 				local inside = false
 				if root then local ok, valueInside = pcall(value.IsDescendantOf,value,root); inside = ok and valueInside == true end
@@ -21923,7 +21923,7 @@ Main = (function()
 	Main.Elevated = false
 	Main.AllowDraggableOnMobile = true
 	Main.MissingEnv = {}
-	Main.Version = "4.7 Custom - Saints Technical Explorer"
+	Main.Version = "4.8 Custom - Saints Technical Explorer"
 	Main.Mouse = plr:GetMouse()
 	Main.AppControls = {}
 	Main.Apps = Apps

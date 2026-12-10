@@ -13288,6 +13288,7 @@ local function main()
 		IncludeGuiCounterparts = true,
 		SaveGuiManifest = true,
 		SaveAttributes = true,
+		SaveInstanceManifest = true,
 		IncludeNonArchivable = true,
 		SaveNotCreatable = true,
 		SaveAllProperties = true
@@ -13665,6 +13666,7 @@ local function main()
 		addDumpCheckbox("Preserve original hierarchy for script files", "PreserveHierarchy")
 		addDumpCheckbox("Create hierarchy manifest", "HierarchyManifest")
 		addDumpCheckbox("Create detailed dump report", "DetailedReport")
+		addDumpCheckbox("Create inventory of EVERY Instance class, tags and ValueBase values", "SaveInstanceManifest")
 
 		addDumpHeader("Attributes and metadata")
 		addDumpCheckbox("Export attributes from every Instance (typed JSON)", "SaveAttributes")
@@ -13900,6 +13902,13 @@ local function main()
 					AttributeReadFailures = 0,
 					AttributeUnsupportedValues = 0,
 					AttributeManifestFiles = 0,
+					InstanceManifestFiles = 0,
+					InventoryInstances = 0,
+					TaggedInstances = 0,
+					Tags = 0,
+					ValueObjects = 0,
+					ValueReadFailures = 0,
+					ClassCounts = {},
 					GuiClasses = {},
 					Failed = 0,
 					InstanceFiles = 0,
@@ -14025,6 +14034,9 @@ local function main()
 				end
 
 				local function encodeAttributeValue(value, root)
+					if value == nil then
+						return {type = "nil", supported = true, value = "<nil>"}
+					end
 					local valueType = typeof(value)
 					local encoded = {type = valueType, supported = true}
 					if valueType == "string" or valueType == "boolean" then
@@ -14083,6 +14095,25 @@ local function main()
 						local weightOk, weight = pcall(function() return value.Weight.Name end)
 						local styleOk, style = pcall(function() return value.Style.Name end)
 						encoded.value = {family = familyOk and family or nil, weight = weightOk and weight or nil, style = styleOk and style or nil}
+					elseif valueType == "Ray" then
+						encoded.value = {origin = {x = finiteJsonNumber(value.Origin.X), y = finiteJsonNumber(value.Origin.Y), z = finiteJsonNumber(value.Origin.Z)}, direction = {x = finiteJsonNumber(value.Direction.X), y = finiteJsonNumber(value.Direction.Y), z = finiteJsonNumber(value.Direction.Z)}}
+					elseif valueType == "Region3" then
+						encoded.value = {cframe = encodeAttributeValue(value.CFrame, root).value, size = encodeAttributeValue(value.Size, root).value}
+					elseif valueType == "Region3int16" then
+						encoded.value = {min = {x = value.Min.X, y = value.Min.Y, z = value.Min.Z}, max = {x = value.Max.X, y = value.Max.Y, z = value.Max.Z}}
+					elseif valueType == "Axes" then
+						encoded.value = {x = value.X, y = value.Y, z = value.Z}
+					elseif valueType == "Faces" then
+						encoded.value = {top = value.Top, bottom = value.Bottom, left = value.Left, right = value.Right, front = value.Front, back = value.Back}
+					elseif valueType == "PhysicalProperties" then
+						encoded.value = {density = value.Density, friction = value.Friction, elasticity = value.Elasticity, frictionWeight = value.FrictionWeight, elasticityWeight = value.ElasticityWeight}
+					elseif valueType == "DateTime" then
+						local timeOk, millis = pcall(function() return value.UnixTimestampMillis end)
+						encoded.value = {unixTimestampMillis = timeOk and millis or tostring(value)}
+					elseif valueType == "nil" then
+						encoded.value = "<nil>"
+					elseif valueType == "UniqueId" or valueType == "SharedString" then
+						encoded.value = tostring(value)
 					else
 						encoded.supported = false
 						encoded.value = tostring(value)
@@ -14185,22 +14216,32 @@ local function main()
 						instanceCountScanned = #objects,
 						instances = {}
 					}
+					local instanceManifest = {
+						format = "Dex++ All Instance Types v1",
+						placeId = game.PlaceId,
+						timestamp = timestamp,
+						root = fullInstanceName(root),
+						instanceCountScanned = #objects,
+						note = "Every scanned Instance is listed regardless of ClassName. Full serializable Roblox properties are stored in FullTree.rbxmx; this inventory also records class, path, tags, attributes and ValueBase values.",
+						classCounts = {},
+						instances = {}
+					}
 					stats.Instances += #objects
 
 					local function captureAttributes(obj, relative)
-						if not options.SaveAttributes then return 0 end
+						if not options.SaveAttributes then return 0, {} end
 						local attributesOk, attributes = pcall(obj.GetAttributes, obj)
 						if not attributesOk or type(attributes) ~= "table" then
 							stats.AttributeReadFailures += 1
 							stats.Failed += 1
 							table.insert(report, "ATTRIBUTES READ FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(attributes))
-							return 0
+							return 0, {}
 						end
 
 						local names = {}
 						for attributeName in pairs(attributes) do table.insert(names, tostring(attributeName)) end
 						table.sort(names)
-						if #names == 0 then return 0 end
+						if #names == 0 then return 0, {} end
 
 						local instanceEntry = {
 							path = relative,
@@ -14232,14 +14273,68 @@ local function main()
 							stats.AttributeInstances += 1
 							stats.Attributes += #instanceEntry.attributes
 						end
-						return #instanceEntry.attributes
+						return #instanceEntry.attributes, instanceEntry.attributes
+					end
+
+					local function captureInstanceDetails(obj, relative, attributeData)
+						if not options.SaveInstanceManifest then return end
+						local className = tostring(obj.ClassName)
+						instanceManifest.classCounts[className] = (instanceManifest.classCounts[className] or 0) + 1
+						stats.InventoryInstances += 1
+						local entry = {
+							path = relative,
+							fullName = fullInstanceName(obj),
+							name = tostring(obj.Name),
+							className = className,
+							attributes = attributeData or {}
+						}
+						local archivableOk, archivable = pcall(function() return obj.Archivable end)
+						if archivableOk then entry.archivable = archivable end
+						local parentOk, parent = pcall(function() return obj.Parent end)
+						if parentOk and parent then entry.parentPath = parent == root and rootName or relativePath(root,parent) end
+
+						local tagsOk, tags = pcall(service.CollectionService.GetTags, service.CollectionService, obj)
+						if tagsOk and type(tags) == "table" then
+							local copiedTags = {}
+							for _, tag in ipairs(tags) do table.insert(copiedTags, tostring(tag)) end
+							table.sort(copiedTags)
+							entry.tags = copiedTags
+							if #copiedTags > 0 then
+								stats.TaggedInstances += 1
+								stats.Tags += #copiedTags
+							end
+						else
+							entry.tagsReadError = tostring(tags)
+						end
+
+						local valueBaseOk, isValueBase = pcall(obj.IsA, obj, "ValueBase")
+						if valueBaseOk and isValueBase then
+							local valueOk, value = pcall(function() return obj.Value end)
+							if valueOk then
+								local encodeOk, encoded = pcall(encodeAttributeValue, value, root)
+								if encodeOk and type(encoded) == "table" then
+									entry.value = encoded
+									stats.ValueObjects += 1
+								else
+									entry.valueReadError = tostring(encoded)
+									stats.ValueReadFailures += 1
+								end
+							else
+								entry.valueReadError = tostring(value)
+								stats.ValueReadFailures += 1
+							end
+						end
+						table.insert(instanceManifest.instances, entry)
 					end
 
 					for objectIndex, obj in ipairs(objects) do
 						if CancelDump then cancelled = true break end
 						processed += 1
 						local relative = obj == root and rootName or (rootName .. "/" .. relativePath(root,obj))
-						local attributeCount = captureAttributes(obj, relative)
+						local className = tostring(obj.ClassName)
+						stats.ClassCounts[className] = (stats.ClassCounts[className] or 0) + 1
+						local attributeCount, encodedAttributes = captureAttributes(obj, relative)
+						captureInstanceDetails(obj, relative, encodedAttributes)
 						table.insert(hierarchy,relative .. " | " .. obj.ClassName .. " | " .. fullInstanceName(obj) .. " | Attributes=" .. tostring(attributeCount))
 
 						if isGuiRelated(obj) then
@@ -14358,6 +14453,35 @@ local function main()
 						end
 					end
 
+					if options.SaveInstanceManifest then
+						local inventoryJsonOk, inventoryJson = pcall(service.HttpService.JSONEncode, service.HttpService, instanceManifest)
+						if inventoryJsonOk and type(inventoryJson) == "string" then
+							local inventoryWriteOk, inventoryPath = writeFile(rootFolder .. "/instance_manifest.json", inventoryJson)
+							if inventoryWriteOk then
+								stats.InstanceManifestFiles += 1
+								table.insert(report, "INSTANCE INVENTORY OK: " .. inventoryPath)
+							else
+								stats.Failed += 1
+								table.insert(report, "INSTANCE INVENTORY WRITE FAILED: " .. tostring(inventoryPath))
+							end
+						else
+							stats.Failed += 1
+							table.insert(report, "INSTANCE INVENTORY JSON ENCODE FAILED: " .. tostring(inventoryJson))
+						end
+						local classNames = {}
+						for className in pairs(instanceManifest.classCounts) do table.insert(classNames, className) end
+						table.sort(classNames)
+						local classSummary = {"Instance class inventory", "Root: " .. fullInstanceName(root), "Total instances: " .. tostring(#objects), "", "ClassName | Count"}
+						for _, className in ipairs(classNames) do
+							table.insert(classSummary, className .. " | " .. tostring(instanceManifest.classCounts[className]))
+						end
+						local classSummaryOk, classSummaryPath = writeFile(rootFolder .. "/class_summary.txt", table.concat(classSummary, "\n"))
+						if not classSummaryOk then
+							stats.Failed += 1
+							table.insert(report, "CLASS SUMMARY WRITE FAILED: " .. tostring(classSummaryPath))
+						end
+					end
+
 					if options.CombinedSources then
 						local combinedOk, combinedPath = writeFile(rootFolder .. "/all_scripts_combined.txt",table.concat(combinedSources,""))
 						if not combinedOk then
@@ -14453,6 +14577,17 @@ local function main()
 				table.insert(report,"Attribute read failures: " .. tostring(stats.AttributeReadFailures))
 				table.insert(report,"Attribute values with fallback encoding: " .. tostring(stats.AttributeUnsupportedValues))
 				table.insert(report,"Attribute manifests written: " .. tostring(stats.AttributeManifestFiles))
+				table.insert(report,"All-instance inventory records: " .. tostring(stats.InventoryInstances))
+				table.insert(report,"All-instance manifests written: " .. tostring(stats.InstanceManifestFiles))
+				table.insert(report,"Tagged instances: " .. tostring(stats.TaggedInstances) .. " | Tags: " .. tostring(stats.Tags))
+				table.insert(report,"ValueBase objects captured: " .. tostring(stats.ValueObjects))
+				table.insert(report,"ValueBase read/encode failures: " .. tostring(stats.ValueReadFailures))
+				local allClassNames = {}
+				for className in pairs(stats.ClassCounts) do table.insert(allClassNames, className) end
+				table.sort(allClassNames)
+				for _, className in ipairs(allClassNames) do
+					table.insert(report,"Instance class count: " .. tostring(className) .. " = " .. tostring(stats.ClassCounts[className]))
+				end
 				table.insert(report,"GUI manifests written: " .. tostring(stats.GuiManifestFiles))
 				for className, count in pairs(stats.GuiClasses) do
 					table.insert(report,"GUI class count: " .. tostring(className) .. " = " .. tostring(count))
@@ -14467,7 +14602,7 @@ local function main()
 					reportWriteOk, reportWritePath = writeFile(baseFolder .. "/dump_report.txt",table.concat(report,"\n"))
 				end
 
-				local summary = string.format("%s %d instances, %d GUI objects, %d attributes on %d instances, %d scripts, %d Lua files, %d bytecode files, %d unrecovered, %d failures.",cancelled and "Cancelled." or "Complete.",stats.Instances,stats.GuiInstances,stats.Attributes,stats.AttributeInstances,stats.Scripts,stats.SourceFiles,stats.BytecodeFiles,stats.Unrecovered,stats.Failed + stats.InstanceFileFailures)
+				local summary = string.format("%s %d instances across %d classes, %d GUI objects, %d attributes, %d ValueBase values, %d scripts, %d Lua files, %d bytecode files, %d unrecovered, %d failures.",cancelled and "Cancelled." or "Complete.",stats.Instances,(function() local count = 0 for _ in pairs(stats.ClassCounts) do count += 1 end return count end)(),stats.GuiInstances,stats.Attributes,stats.ValueObjects,stats.Scripts,stats.SourceFiles,stats.BytecodeFiles,stats.Unrecovered,stats.Failed + stats.InstanceFileFailures)
 				if options.DetailedReport and not reportWriteOk then summary = summary .. " Report write failed: " .. tostring(reportWritePath) end
 				pcall(function()
 					progressFill.Size = UDim2.new(cancelled and (totalObjects > 0 and processed / totalObjects or 0) or 1,0,1,0)
@@ -20609,7 +20744,7 @@ Main = (function()
 	Main.Elevated = false
 	Main.AllowDraggableOnMobile = true
 	Main.MissingEnv = {}
-	Main.Version = "4.5 Custom - Full GUI + Attributes Recursive Dump"
+	Main.Version = "4.6 Custom - All Instance Types + Full Inventory"
 	Main.Mouse = plr:GetMouse()
 	Main.AppControls = {}
 	Main.Apps = Apps

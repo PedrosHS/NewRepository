@@ -1,6 +1,6 @@
 --[[
 	Dex++
-	Version 4.4 Custom - Full GUI Recursive Dump
+	Version 4.5 Custom - Full GUI + Attributes Recursive Dump
 	
 	Developed by Chillz
 	
@@ -13287,6 +13287,7 @@ local function main()
 		ContinueOnError = true,
 		IncludeGuiCounterparts = true,
 		SaveGuiManifest = true,
+		SaveAttributes = true,
 		IncludeNonArchivable = true,
 		SaveNotCreatable = true,
 		SaveAllProperties = true
@@ -13665,6 +13666,9 @@ local function main()
 		addDumpCheckbox("Create hierarchy manifest", "HierarchyManifest")
 		addDumpCheckbox("Create detailed dump report", "DetailedReport")
 
+		addDumpHeader("Attributes and metadata")
+		addDumpCheckbox("Export attributes from every Instance (typed JSON)", "SaveAttributes")
+
 		addDumpHeader("GUI and visual interface capture")
 		addDumpCheckbox("Include PlayerGui / StarterGui counterpart", "IncludeGuiCounterparts")
 		addDumpCheckbox("Create GUI hierarchy and property manifest", "SaveGuiManifest")
@@ -13891,6 +13895,11 @@ local function main()
 					Unrecovered = 0,
 					GuiInstances = 0,
 					GuiManifestFiles = 0,
+					AttributeInstances = 0,
+					Attributes = 0,
+					AttributeReadFailures = 0,
+					AttributeUnsupportedValues = 0,
+					AttributeManifestFiles = 0,
 					GuiClasses = {},
 					Failed = 0,
 					InstanceFiles = 0,
@@ -14008,6 +14017,79 @@ local function main()
 					return table.concat(values, " | ")
 				end
 
+				local function finiteJsonNumber(value)
+					if value ~= value then return "NaN" end
+					if value == math.huge then return "Infinity" end
+					if value == -math.huge then return "-Infinity" end
+					return value
+				end
+
+				local function encodeAttributeValue(value, root)
+					local valueType = typeof(value)
+					local encoded = {type = valueType, supported = true}
+					if valueType == "string" or valueType == "boolean" then
+						encoded.value = value
+					elseif valueType == "number" then
+						encoded.value = finiteJsonNumber(value)
+					elseif valueType == "Vector2" or valueType == "Vector2int16" then
+						encoded.value = {x = finiteJsonNumber(value.X), y = finiteJsonNumber(value.Y)}
+					elseif valueType == "Vector3" or valueType == "Vector3int16" then
+						encoded.value = {x = finiteJsonNumber(value.X), y = finiteJsonNumber(value.Y), z = finiteJsonNumber(value.Z)}
+					elseif valueType == "Color3" then
+						encoded.value = {r = finiteJsonNumber(value.R), g = finiteJsonNumber(value.G), b = finiteJsonNumber(value.B)}
+					elseif valueType == "BrickColor" then
+						encoded.value = {number = value.Number, name = value.Name}
+					elseif valueType == "UDim" then
+						encoded.value = {scale = finiteJsonNumber(value.Scale), offset = value.Offset}
+					elseif valueType == "UDim2" then
+						encoded.value = {
+							x = {scale = finiteJsonNumber(value.X.Scale), offset = value.X.Offset},
+							y = {scale = finiteJsonNumber(value.Y.Scale), offset = value.Y.Offset}
+						}
+					elseif valueType == "CFrame" then
+						local components = {value:GetComponents()}
+						for index, component in ipairs(components) do components[index] = finiteJsonNumber(component) end
+						encoded.value = components
+					elseif valueType == "NumberRange" then
+						encoded.value = {min = finiteJsonNumber(value.Min), max = finiteJsonNumber(value.Max)}
+					elseif valueType == "Rect" then
+						encoded.value = {
+							min = {x = finiteJsonNumber(value.Min.X), y = finiteJsonNumber(value.Min.Y)},
+							max = {x = finiteJsonNumber(value.Max.X), y = finiteJsonNumber(value.Max.Y)}
+						}
+					elseif valueType == "NumberSequence" then
+						local keypoints = {}
+						for _, point in ipairs(value.Keypoints) do
+							table.insert(keypoints, {time = finiteJsonNumber(point.Time), value = finiteJsonNumber(point.Value), envelope = finiteJsonNumber(point.Envelope)})
+						end
+						encoded.value = keypoints
+					elseif valueType == "ColorSequence" then
+						local keypoints = {}
+						for _, point in ipairs(value.Keypoints) do
+							table.insert(keypoints, {
+								time = finiteJsonNumber(point.Time),
+								color = {r = finiteJsonNumber(point.Value.R), g = finiteJsonNumber(point.Value.G), b = finiteJsonNumber(point.Value.B)}
+							})
+						end
+						encoded.value = keypoints
+					elseif valueType == "EnumItem" then
+						encoded.value = {enumType = value.EnumType.Name, name = value.Name, numericValue = value.Value}
+					elseif valueType == "Instance" then
+						local pathOk, fullName = pcall(value.GetFullName, value)
+						local insideOk, insideRoot = pcall(value.IsDescendantOf, value, root)
+						encoded.value = {name = value.Name, className = value.ClassName, fullName = pathOk and fullName or tostring(value), relativePath = insideOk and insideRoot and relativePath(root, value) or nil}
+					elseif valueType == "Font" then
+						local familyOk, family = pcall(function() return value.Family end)
+						local weightOk, weight = pcall(function() return value.Weight.Name end)
+						local styleOk, style = pcall(function() return value.Style.Name end)
+						encoded.value = {family = familyOk and family or nil, weight = weightOk and weight or nil, style = styleOk and style or nil}
+					else
+						encoded.supported = false
+						encoded.value = tostring(value)
+					end
+					return encoded
+				end
+
 				local function uniquePath(path)
 					if not options.AvoidOverwrite or not env.isfile then return path end
 					local directory, filename = path:match("^(.*)/([^/]+)$")
@@ -14083,7 +14165,7 @@ local function main()
 						"Root: " .. fullInstanceName(root),
 						"Instance count: " .. tostring(#objects),
 						"",
-						"Relative path | ClassName | FullName"
+						"Relative path | ClassName | FullName | Attribute count"
 					}
 					local combinedSources = {
 						"-- Dex++ combined source dump",
@@ -14093,21 +14175,78 @@ local function main()
 					local guiHierarchy = {
 						"GUI hierarchy and visual properties",
 						"Root: " .. fullInstanceName(root),
-						"Relative path | ClassName | FullName | GUI properties"
+						"Relative path | ClassName | FullName | Attribute count | GUI properties"
+					}
+					local attributeManifest = {
+						format = "Dex++ Attributes v1",
+						placeId = game.PlaceId,
+						timestamp = timestamp,
+						root = fullInstanceName(root),
+						instanceCountScanned = #objects,
+						instances = {}
 					}
 					stats.Instances += #objects
+
+					local function captureAttributes(obj, relative)
+						if not options.SaveAttributes then return 0 end
+						local attributesOk, attributes = pcall(obj.GetAttributes, obj)
+						if not attributesOk or type(attributes) ~= "table" then
+							stats.AttributeReadFailures += 1
+							stats.Failed += 1
+							table.insert(report, "ATTRIBUTES READ FAILED: " .. fullInstanceName(obj) .. " | " .. tostring(attributes))
+							return 0
+						end
+
+						local names = {}
+						for attributeName in pairs(attributes) do table.insert(names, tostring(attributeName)) end
+						table.sort(names)
+						if #names == 0 then return 0 end
+
+						local instanceEntry = {
+							path = relative,
+							fullName = fullInstanceName(obj),
+							name = obj.Name,
+							className = obj.ClassName,
+							attributes = {}
+						}
+						for _, attributeName in ipairs(names) do
+							local encodeOk, encoded = pcall(encodeAttributeValue, attributes[attributeName], root)
+							if encodeOk and type(encoded) == "table" then
+								if encoded.supported == false then
+									stats.AttributeUnsupportedValues += 1
+									table.insert(report, "ATTRIBUTE TYPE NOT FULLY SERIALIZED: " .. fullInstanceName(obj) .. " | " .. attributeName .. " | " .. tostring(encoded.type))
+								end
+								table.insert(instanceEntry.attributes, {
+									name = attributeName,
+									type = encoded.type,
+									supported = encoded.supported,
+									value = encoded.value
+								})
+							else
+								stats.Failed += 1
+								table.insert(report, "ATTRIBUTE ENCODE FAILED: " .. fullInstanceName(obj) .. " | " .. attributeName .. " | " .. tostring(encoded))
+							end
+						end
+						if #instanceEntry.attributes > 0 then
+							table.insert(attributeManifest.instances, instanceEntry)
+							stats.AttributeInstances += 1
+							stats.Attributes += #instanceEntry.attributes
+						end
+						return #instanceEntry.attributes
+					end
 
 					for objectIndex, obj in ipairs(objects) do
 						if CancelDump then cancelled = true break end
 						processed += 1
 						local relative = obj == root and rootName or (rootName .. "/" .. relativePath(root,obj))
-						table.insert(hierarchy,relative .. " | " .. obj.ClassName .. " | " .. fullInstanceName(obj))
+						local attributeCount = captureAttributes(obj, relative)
+						table.insert(hierarchy,relative .. " | " .. obj.ClassName .. " | " .. fullInstanceName(obj) .. " | Attributes=" .. tostring(attributeCount))
 
 						if isGuiRelated(obj) then
 							stats.GuiInstances += 1
 							stats.GuiClasses[obj.ClassName] = (stats.GuiClasses[obj.ClassName] or 0) + 1
 							local properties = guiPropertySummary(obj)
-							table.insert(guiHierarchy, relative .. " | " .. obj.ClassName .. " | " .. fullInstanceName(obj) .. " | " .. properties)
+							table.insert(guiHierarchy, relative .. " | " .. obj.ClassName .. " | " .. fullInstanceName(obj) .. " | Attributes=" .. tostring(attributeCount) .. " | " .. properties)
 						end
 
 						if obj:IsA("LuaSourceContainer") then
@@ -14202,6 +14341,23 @@ local function main()
 						end
 					end
 
+					if options.SaveAttributes then
+						local attributesJsonOk, attributesJson = pcall(service.HttpService.JSONEncode, service.HttpService, attributeManifest)
+						if attributesJsonOk and type(attributesJson) == "string" then
+							local attributesWriteOk, attributesPath = writeFile(rootFolder .. "/attributes.json", attributesJson)
+							if attributesWriteOk then
+								stats.AttributeManifestFiles += 1
+								table.insert(report, "ATTRIBUTES OK: " .. attributesPath)
+							else
+								stats.Failed += 1
+								table.insert(report, "ATTRIBUTES WRITE FAILED: " .. tostring(attributesPath))
+							end
+						else
+							stats.Failed += 1
+							table.insert(report, "ATTRIBUTES JSON ENCODE FAILED: " .. tostring(attributesJson))
+						end
+					end
+
 					if options.CombinedSources then
 						local combinedOk, combinedPath = writeFile(rootFolder .. "/all_scripts_combined.txt",table.concat(combinedSources,""))
 						if not combinedOk then
@@ -14250,7 +14406,7 @@ local function main()
 								DecompileIgnore = {},
 								IgnoreList = {},
 								IgnoreProperties = {},
-								IgnoreNotArchivable = options.IncludeNonArchivable,
+								IgnoreNotArchivable = not options.IncludeNonArchivable,
 								SaveNotCreatable = options.SaveNotCreatable,
 								IgnoreDefaultProperties = not options.SaveAllProperties,
 								SaveBytecode = options.SaveBytecode and bytecodeReady,
@@ -14292,6 +14448,11 @@ local function main()
 				table.insert(report,"Bytecode failures: " .. tostring(stats.BytecodeFailed))
 				table.insert(report,"Scripts with no recovered source or bytecode: " .. tostring(stats.Unrecovered))
 				table.insert(report,"GUI instances captured in manifest: " .. tostring(stats.GuiInstances))
+				table.insert(report,"Instances with attributes: " .. tostring(stats.AttributeInstances))
+				table.insert(report,"Attributes exported: " .. tostring(stats.Attributes))
+				table.insert(report,"Attribute read failures: " .. tostring(stats.AttributeReadFailures))
+				table.insert(report,"Attribute values with fallback encoding: " .. tostring(stats.AttributeUnsupportedValues))
+				table.insert(report,"Attribute manifests written: " .. tostring(stats.AttributeManifestFiles))
 				table.insert(report,"GUI manifests written: " .. tostring(stats.GuiManifestFiles))
 				for className, count in pairs(stats.GuiClasses) do
 					table.insert(report,"GUI class count: " .. tostring(className) .. " = " .. tostring(count))
@@ -14306,7 +14467,7 @@ local function main()
 					reportWriteOk, reportWritePath = writeFile(baseFolder .. "/dump_report.txt",table.concat(report,"\n"))
 				end
 
-				local summary = string.format("%s %d instances, %d GUI objects, %d scripts, %d Lua files, %d bytecode files, %d unrecovered, %d failures.",cancelled and "Cancelled." or "Complete.",stats.Instances,stats.GuiInstances,stats.Scripts,stats.SourceFiles,stats.BytecodeFiles,stats.Unrecovered,stats.Failed + stats.InstanceFileFailures)
+				local summary = string.format("%s %d instances, %d GUI objects, %d attributes on %d instances, %d scripts, %d Lua files, %d bytecode files, %d unrecovered, %d failures.",cancelled and "Cancelled." or "Complete.",stats.Instances,stats.GuiInstances,stats.Attributes,stats.AttributeInstances,stats.Scripts,stats.SourceFiles,stats.BytecodeFiles,stats.Unrecovered,stats.Failed + stats.InstanceFileFailures)
 				if options.DetailedReport and not reportWriteOk then summary = summary .. " Report write failed: " .. tostring(reportWritePath) end
 				pcall(function()
 					progressFill.Size = UDim2.new(cancelled and (totalObjects > 0 and processed / totalObjects or 0) or 1,0,1,0)
@@ -16380,6 +16541,7 @@ local ClassList, FetchAPI
 do
 	local ClassPropertyExceptions = arrayToDict({
 		Whitelist = {
+			Instance = { "AttributesSerialize" },
 			MeshPart = { "CollisionFidelity" },
 			PartOperation = { "CollisionFidelity" },
 			TriangleMeshPart = { "CollisionFidelity" },
@@ -18058,6 +18220,29 @@ do
 			classList[ClassName] = Class
 		end
 
+		-- Some API snapshots omit the hidden AttributesSerialize property. Add a
+		-- fallback descriptor so every Instance can still serialize GetAttributes().
+		local instanceClass = classList.Instance
+		if instanceClass and NotScriptableFixes.Instance and NotScriptableFixes.Instance.AttributesSerialize then
+			local hasAttributesSerialize = false
+			for _, property in ipairs(instanceClass.Properties) do
+				if property.Name == "AttributesSerialize" then
+					hasAttributesSerialize = true
+					break
+				end
+			end
+			if not hasAttributesSerialize then
+				table.insert(instanceClass.Properties, {
+					Name = "AttributesSerialize",
+					Category = "Data",
+					ValueType = "BinaryString",
+					Special = true,
+					CanRead = false,
+					Fallback = NotScriptableFixes.Instance.AttributesSerialize,
+				})
+			end
+		end
+
 		return classList
 	end
 end
@@ -19092,6 +19277,18 @@ local function synsaveinstance(CustomOptions, CustomOptions2)
 
 	local function ReadProperty(instance, property, propertyName, special, category, optional)
 		local raw = __BREAK
+
+		-- AttributesSerialize is hidden on some Roblox builds. Always prefer the
+		-- native GetAttributes() based serializer instead of trusting executor APIs.
+		if propertyName == "AttributesSerialize" then
+			local attributeFallback = NotScriptableFixes.Instance and NotScriptableFixes.Instance.AttributesSerialize
+			if type(attributeFallback) == "function" then
+				local attributeOk, attributeValue = pcall(attributeFallback, instance)
+				if attributeOk and type(attributeValue) == "string" then
+					return attributeValue
+				end
+			end
+		end
 
 		local InstanceOverride = InstancesOverrides[instance]
 		if InstanceOverride then
@@ -20412,7 +20609,7 @@ Main = (function()
 	Main.Elevated = false
 	Main.AllowDraggableOnMobile = true
 	Main.MissingEnv = {}
-	Main.Version = "4.4 Custom - Full GUI Recursive Dump"
+	Main.Version = "4.5 Custom - Full GUI + Attributes Recursive Dump"
 	Main.Mouse = plr:GetMouse()
 	Main.AppControls = {}
 	Main.Apps = Apps
